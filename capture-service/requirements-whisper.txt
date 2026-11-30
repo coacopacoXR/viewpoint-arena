@@ -22,3 +22,11 @@
 -r requirements.txt
 
 faster-whisper>=1.0,<2
+
+# PyAV 19 removed the `metadata_errors` argument to av.open(), which
+# faster-whisper 1.2.1 (the latest) still passes in decode_audio(). With av 19
+# every upload fails with "TypeError: open() got an unexpected keyword argument
+# 'metadata_errors'", reported as transcription_failed, while /health stays
+# green because it never decodes audio. Lift this cap once a faster-whisper
+# release stops passing that argument.
+av<19

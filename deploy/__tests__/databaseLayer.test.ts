@@ -284,6 +284,103 @@ describe('docs/supabase-schema.sql — app_settings', () => {
   });
 });
 
+// ─── demo_passes: the demo-pass table (hosted-demo-plan.md "Demo passes") ────
+//
+// One row per company the hosted demo is shown to. A row holds a PASSWORD HASH
+// and an AI budget, so it is a credential exactly as app_settings is, and the
+// same two mechanisms have to agree: RLS enabled with no policies, and no
+// table-level grant to the two roles a browser's anon key can select.
+//
+// The third thing that has to hold is the spending function. `ai_seconds_used`
+// is incremented by demo_pass_use_ai_seconds(), and EXECUTE on a new Postgres
+// function goes to PUBLIC by default — the table-level revokes do not cover it.
+// Without the function's own revoke the published anon key could spend, or
+// refund, any pass's budget.
+
+describe('docs/supabase-schema.sql — demo_passes', () => {
+  const SCHEMA = read('docs/supabase-schema.sql');
+  const CODE = SCHEMA.split(/\r?\n/)
+    .map((line) => line.replace(/--.*$/, ''))
+    .join('\n');
+
+  it('creates the table idempotently, with the documented columns', () => {
+    expect(SCHEMA).toContain('create table if not exists demo_passes (');
+    const create = /create table if not exists demo_passes \(([\s\S]*?)\n\);/.exec(SCHEMA);
+    expect(create, 'could not find the demo_passes CREATE TABLE body').not.toBeNull();
+    const body = create![1];
+    expect(body).toContain('id uuid primary key');
+    expect(body).toContain('label text not null');
+    // The hash, never the password — and in the same salted format
+    // api/_lib/accessControl.ts uses, so one verifier covers both.
+    expect(body).toContain('password_hash text not null');
+    expect(body).toContain('created_at timestamptz not null');
+    expect(body).toContain('expires_at timestamptz not null');
+    expect(body).toContain('revoked_at timestamptz');
+    expect(body).toContain('ai_seconds_cap integer not null');
+    expect(body).toContain('ai_seconds_used integer not null default 0');
+    expect(body).toContain('last_used_at timestamptz');
+  });
+
+  it('enables row level security', () => {
+    expect(SCHEMA).toMatch(/alter table demo_passes enable row level security;/);
+  });
+
+  it('creates NO policy on demo_passes, and drops any a previous version left', () => {
+    const policies = CODE.match(/create policy[^;]*?on\s+(?:public\.)?demo_passes/gi) ?? [];
+    expect(policies).toEqual([]);
+    expect(CODE).toContain('drop policy %I on public.demo_passes');
+    expect(CODE).toContain("where polrelid = 'public.demo_passes'::regclass");
+  });
+
+  it('revokes everything from anon and authenticated, AFTER the blanket grant', () => {
+    const grantAt = SCHEMA.indexOf(
+      'grant select, insert, update, delete on all tables in schema public to anon, authenticated;',
+    );
+    const revokeAt = SCHEMA.indexOf('revoke all on public.demo_passes from anon, authenticated;');
+    expect(grantAt).toBeGreaterThan(0);
+    expect(revokeAt).toBeGreaterThan(0);
+    expect(revokeAt).toBeGreaterThan(grantAt);
+    expect(SCHEMA.match(/revoke all on public\.demo_passes/g) ?? []).toHaveLength(1);
+  });
+
+  it('grants nothing to anon or authenticated on demo_passes by name', () => {
+    const grants =
+      CODE.match(/grant[^;]*?on\s+(?:table\s+)?(?:public\.)?demo_passes[^;]*?;/gi) ?? [];
+    expect(grants).toEqual([]);
+  });
+
+  it('does not force row level security on the owner', () => {
+    expect(SCHEMA).not.toMatch(/alter table demo_passes force row level security/i);
+  });
+
+  it('increments the AI budget in ONE update, so two chunks cannot lose a write', () => {
+    // `ai_seconds_used = ai_seconds_used + …` inside a function is the atomic
+    // form. A read-modify-write from the api would bill one of two concurrent
+    // live-transcript chunks and let a pass overrun its cap.
+    const fn =
+      /create or replace function demo_pass_use_ai_seconds\(p_id uuid, p_seconds integer\)([\s\S]*?)\$\$;\s*\n\s*do \$\$/.exec(
+        SCHEMA,
+      );
+    expect(fn, 'could not find demo_pass_use_ai_seconds').not.toBeNull();
+    const body = fn![1];
+    expect(body).toMatch(/ai_seconds_used = ai_seconds_used \+ greatest\(0, p_seconds\)/);
+    expect(body).toContain('last_used_at = now()');
+    // security definer + a pinned search_path, as delete_review does: the caller
+    // is the service role, and an unpinned path in a definer function is a way in.
+    expect(body).toContain('security definer');
+    expect(body).toContain('set search_path = public');
+  });
+
+  it('revokes EXECUTE on the spending function from the browser roles', () => {
+    expect(CODE).toContain(
+      'revoke all on function public.demo_pass_use_ai_seconds(uuid, integer) from public, anon, authenticated;',
+    );
+    expect(CODE).toContain(
+      'grant execute on function public.demo_pass_use_ai_seconds(uuid, integer) to service_role;',
+    );
+  });
+});
+
 // ─── install.sh — mint_anon_jwt ────────────────────────────────────────────
 
 describe('install.sh — mint_anon_jwt', () => {

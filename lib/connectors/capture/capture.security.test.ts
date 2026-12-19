@@ -340,7 +340,12 @@ describe('capture credential isolation — the endpoints that write the response
     // for every caller, so an unadmitted caller must not get as far as a
     // validation error that describes what they sent.
     const source = code(read(SERVER_MODULE));
-    expect(source).toContain('if (!enforceCaptureAccess(req, res)) return;');
+    // The gate ANSWERS something now — the demo pass to charge the AI budget to,
+    // in ACCESS_MODE=passes — so it is an assignment plus a null check rather than
+    // a bare boolean. What this test is about is unchanged: the gate is still the
+    // first thing the handler does, and still before the body is read.
+    expect(source).toContain('const access = await enforceCaptureAccess(req, res);');
+    expect(source).toContain('if (access === null) return;');
 
     // Ordered from the handler, not from the top of the file: the import list
     // names both functions before either is called.

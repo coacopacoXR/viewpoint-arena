@@ -23,7 +23,11 @@
 //                           @vercel/node and node: builtins — but a stray import
 //                           would fail the build in a way that reads as a Vite
 //                           problem rather than as "you just put a handler in the
-//                           client graph".
+//                           client graph". api/_lib/demoPasses.ts is named below
+//                           as well as being under that root, because it is the one
+//                           module there whose leak would be quiet: it holds the
+//                           only functions that can read a demo-pass password hash
+//                           and write a pass's AI budget.
 //
 // lib/ai/providers.ts and lib/ai/webhookContract.ts are the two lib/ai modules a
 // browser DOES import: the admin form renders from the descriptors, and the
@@ -47,6 +51,7 @@ const FORBIDDEN = [
   'lib/ai/settingsStore.ts',
   'lib/ai/router.ts',
   'api/_lib/serviceRole.ts',
+  'api/_lib/demoPasses.ts',
 ];
 
 /**

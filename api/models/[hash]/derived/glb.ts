@@ -51,7 +51,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     return;
   }
 
-  if (!requestIsAllowed(req)) {
+  if (!(await requestIsAllowed(req))) {
     res.status(401).json({ error: 'locked' });
     return;
   }

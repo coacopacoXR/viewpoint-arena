@@ -16,9 +16,15 @@
 //
 // When no password is configured the answer is always 204: an install that
 // chose to stay open stays open, exactly as before.
+//
+// In ACCESS_MODE=passes the same question is asked of the `vp_pass` cookie and
+// the demo pass behind it (api/_lib/accessGrant.ts). The subrequest still gets a
+// bare 204 or 401: nginx judges by status alone, and WHICH pass admitted the
+// request is something the capture handler asks again itself, because it is the
+// one that has to charge it.
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requestIsUnlocked } from './_lib/accessControl.ts';
+import { resolveAccess } from './_lib/accessGrant.ts';
 
 export async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -29,7 +35,7 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
 
   res.setHeader('Cache-Control', 'no-store');
 
-  if (requestIsUnlocked(req as unknown as { cookies?: Record<string, string> })) {
+  if ((await resolveAccess(req as unknown as { cookies?: Record<string, string> })) !== null) {
     res.status(204).end();
     return;
   }

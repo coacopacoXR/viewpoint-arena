@@ -391,7 +391,12 @@ async function toLocalCaptureError(
 
   // The self-hosted front proxy rate-limits capture per client
   // (deploy/nginx/proxy.conf). Its 429 body is nginx HTML, so there is no code.
-  if (response.status === 429) {
+  //
+  // A 429 that DOES carry a code is one of ours and belongs to the switch below.
+  // Swallowing it here would tell a visitor whose demo pass has spent its AI
+  // budget to "wait a moment and press Retry" — a promise the server will keep
+  // breaking, on a meeting they cannot finish.
+  if (response.status === 429 && code === null) {
     return new LocalCaptureError(
       'rate_limited',
       `${where}: too many capture requests from this address in the last ` +
@@ -418,6 +423,19 @@ async function toLocalCaptureError(
           `built-in stack) capture.serviceUrl in viewpoint.config.ts and restart. ` +
           `No secret is sent to the browser, so there is nothing to fix ` +
           `client-side.`,
+        response.status,
+      );
+    case 'pass_quota_exceeded':
+      // A demo pass that has spent its AI minutes (api/capture/_request.ts). Not
+      // a failure to retry and not a fault to diagnose: the room, the models and
+      // everything already captured keep working, and only the AI stops. The
+      // message says who to ask, because the visitor cannot fix it themselves.
+      return new LocalCaptureError(
+        code,
+        `${where}: this demo's AI budget is used up. The 3D room, the models and ` +
+          `everything captured so far still work — only transcription, insight ` +
+          `cards and minutes have stopped. Ask whoever arranged the demo for a ` +
+          `fresh pass.`,
         response.status,
       );
     case 'upload_too_large':

@@ -3,9 +3,11 @@ import type { InsightCard } from '../../types.ts';
 import type { TranscriptChunk } from '../../lib/connectors/capture/types.ts';
 import { validateExtractionPayload } from '../../lib/connectors/capture/parseInsightCards.ts';
 import { runJob } from '../../lib/ai/router.ts';
+import { LLM_CALL_SECONDS } from '../_lib/demoPasses.ts';
 import {
   enforceCaptureAccess,
   parseTranscriptChunk,
+  recordCaptureAiUse,
   sendJobError,
 } from './_request.ts';
 
@@ -76,7 +78,8 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  if (!enforceCaptureAccess(req, res)) return;
+  const access = await enforceCaptureAccess(req, res);
+  if (access === null) return;
 
   const body = (req.body ?? {}) as SummaryRequestBody;
 
@@ -176,6 +179,10 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
       res.status(502).json({ error: 'capture_output_truncated' });
       return;
     }
+    // A fixed number of seconds: minutes carry no audio to measure. See
+    // demoPasses.LLM_CALL_SECONDS for why an unmeasured LLM call still has to
+    // cost something.
+    await recordCaptureAiUse(access.pass, LLM_CALL_SECONDS);
     res.status(200).json({ summary: result.summary });
   } catch (err) {
     sendJobError(res, err, 'summary');

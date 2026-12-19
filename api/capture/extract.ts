@@ -1,11 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { TranscriptChunk } from '../../lib/connectors/capture/types.ts';
 import { describeResolution, resolveJob, runJob } from '../../lib/ai/router.ts';
+import { LLM_CALL_SECONDS } from '../_lib/demoPasses.ts';
 import {
   enforceCaptureAccess,
   parseGrounded,
   parseSlideContext,
   parseTranscriptChunk,
+  recordCaptureAiUse,
   sendJobError,
 } from './_request.ts';
 
@@ -90,7 +92,11 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
   // RESOLUTION alone and makes no upstream call: a health poll that spent money
   // on a model call would be a health poll nobody could afford to run.
   if (req.method === 'HEAD') {
-    if (!enforceCaptureAccess(req, res)) return;
+    // The gate, but not the budget: a probe answers from the RESOLUTION alone and
+    // makes no upstream call, so there is nothing to charge. It still gets the
+    // 429 when the pass has spent its minutes, which is the right answer for a UI
+    // asking "is capture available here" — for this demo, it no longer is.
+    if ((await enforceCaptureAccess(req, res)) === null) return;
     const resolved = describeResolution(await resolveJob('cards'));
     if (resolved.missingSecret) {
       res.status(503).json({ error: 'capture_not_configured' });
@@ -109,7 +115,8 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
   // Front-door password when the deployment has one. Runs before any transcript
   // is read: a request from someone who has not been admitted does not get as far
   // as a validation error that could describe what they sent.
-  if (!enforceCaptureAccess(req, res)) return;
+  const access = await enforceCaptureAccess(req, res);
+  if (access === null) return;
 
   const body = (req.body ?? {}) as ExtractRequestBody;
 
@@ -177,6 +184,11 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
       res.status(502).json({ error: 'capture_upstream_error' });
       return;
     }
+    // A fixed number of seconds, because an extraction carries no audio to
+    // measure. Charging it nothing would let a client that typed its own
+    // transcript run unlimited model calls against a pass whose cap only ever
+    // counted microphone time — see demoPasses.LLM_CALL_SECONDS.
+    await recordCaptureAiUse(access.pass, LLM_CALL_SECONDS);
     res.status(200).json({ cards: result.cards });
   } catch (err) {
     sendJobError(res, err, 'extract');

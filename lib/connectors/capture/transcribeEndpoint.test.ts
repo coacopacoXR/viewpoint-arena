@@ -30,7 +30,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Readable } from 'node:stream';
 import type { ViewpointConfig } from '../../config/schema.ts';
-import { hashPassword, signToken } from '../../../api/_lib/accessControl.ts';
+import { hashPassword, signToken, signPassCookie } from '../../../api/_lib/accessControl.ts';
 import { LocalCaptureError, LocalCaptureProvider } from './local';
 
 const FAKE_SECRET = 'capture-FAKEFAKEFAKEFAKEFAKE-secret';
@@ -904,5 +904,288 @@ describe('api/capture/transcribe — the browser contract through the real handl
     expect(failure.status).toBe(503);
     expect(failure.message).not.toContain(FAKE_SECRET);
     expect(failure.message).not.toContain(SERVICE_URL);
+  });
+});
+
+// ─── A demo pass's AI budget ────────────────────────────────────────────────
+//
+// ACCESS_MODE=passes puts a cap on what one recipient can spend, and this
+// endpoint is where the audio seconds are counted. Three things are pinned here
+// that nothing else covers:
+//
+//   * the seconds come from the PROVIDER'S OWN ANSWER — the last chunk's endMs —
+//     and only fall back to the upload's byte size when it gave no timings;
+//   * the budget is refused BEFORE the upstream call, so a spent pass costs the
+//     deployment nothing rather than one more bill it then has to explain;
+//   * a failed transcription is not charged. The provider was not paid for an
+//     answer it did not give.
+
+const PASS_REST_URL = 'http://rest:3000/';
+const PASS_JWT_SECRET = 'test-jwt-secret-long-enough-for-hs256'; // gitleaks:allow (fake test value)
+const PASS_ID = '11111111-1111-4111-8111-111111111111';
+
+describe('api/capture/transcribe — a demo pass\'s AI budget', () => {
+  interface RecordedUse {
+    p_id: string;
+    p_seconds: number;
+  }
+
+  /**
+   * Deploys passes mode with ONE pass in it, and stubs fetch to serve both the
+   * pass table and capture-service. Returns the RPC calls, which are the bill.
+   */
+  function deployPass(options: {
+    cap: number;
+    used: number;
+    revoked?: boolean;
+    upstream?: (url: string) => Response;
+  }): { uses: RecordedUse[]; upstreamUrls: string[] } {
+    const uses: RecordedUse[] = [];
+    const upstreamUrls: string[] = [];
+
+    vi.stubEnv('ACCESS_MODE', 'passes');
+    vi.stubEnv('ACCESS_PASSWORD_HASH', '');
+    // Set here and left unset everywhere else in this file: the service-role
+    // minter needs it to reach the pass table at all.
+    vi.stubEnv('JWT_SECRET', PASS_JWT_SECRET);
+    vi.stubEnv(
+      'VIEWPOINT_CONFIG',
+      JSON.stringify({
+        ...BASE_CONFIG,
+        db: { ...BASE_CONFIG.db, serverUrl: PASS_REST_URL },
+      }),
+    );
+
+    const reply = options.upstream ?? (() => upstreamReply(TRANSCRIPT_REPLY));
+    const active =
+      !options.revoked &&
+      JSON.stringify([
+        {
+          id: PASS_ID,
+          label: 'Acme, Jan 12',
+          password_hash: hashPassword('k7pn-2m4q-xj9v'),
+          created_at: '2026-12-01T10:00:00.000Z',
+          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          revoked_at: null,
+          ai_seconds_cap: options.cap,
+          ai_seconds_used: options.used,
+          last_used_at: null,
+        },
+      ]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith(PASS_REST_URL)) {
+        if (url.includes('rpc/demo_pass_use_ai_seconds')) {
+          uses.push(JSON.parse(String(init?.body ?? '{}')) as RecordedUse);
+          return new Response(JSON.stringify(options.used), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        // The gate's read. An empty array is how PostgREST says "no active pass
+        // with that id", which is what a revoked one has to look like.
+        return new Response(options.revoked ? '[]' : active, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      upstreamUrls.push(url);
+      return reply(url);
+    });
+
+    return { uses, upstreamUrls };
+  }
+
+  /** A vp_pass cookie for PASS_ID, signed the way /api/access signs one. */
+  function passCookie(): Record<string, string> {
+    return {
+      vp_pass: signPassCookie(
+        PASS_ID,
+        Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,
+        PASS_JWT_SECRET,
+      ),
+    };
+  }
+
+  it('charges the audio the provider actually transcribed', async () => {
+    const { uses, upstreamUrls } = deployPass({ cap: 7200, used: 0 });
+    const res = createMockRes();
+
+    await callHandler(createMockReq('POST', { cookies: passCookie() }), res);
+
+    expect(res._statusCode).toBe(200);
+    expect(upstreamUrls).toEqual([`${SERVICE_URL}/transcribe`]);
+    // TRANSCRIPT_REPLY's last chunk ends at 4100 ms, so five seconds — the
+    // provider's own measure of the audio, rounded up, not a guess from bytes.
+    expect(uses).toEqual([{ p_id: PASS_ID, p_seconds: 5 }]);
+    expectNoLeaks(res);
+  });
+
+  it('falls back to the upload size when the provider returned no timings', async () => {
+    // A provider that answers `{ text }` with no segments produces chunks whose
+    // timings are all zero, and then the bytes are the only evidence left.
+    const { uses } = deployPass({
+      cap: 7200,
+      used: 0,
+      upstream: () =>
+        upstreamReply({
+          transcript: [{ speakerId: 's1', text: 'all of it', startMs: 0, endMs: 0 }],
+        }),
+    });
+    const res = createMockRes();
+
+    // 40 000 bytes at the ~32 kbit/s MediaRecorder uses is about ten seconds.
+    await callHandler(
+      createMockReq('POST', {
+        cookies: passCookie(),
+        body: chunkBody(new Uint8Array(40_000)),
+      }),
+      res,
+    );
+
+    expect(res._statusCode).toBe(200);
+    expect(uses).toEqual([{ p_id: PASS_ID, p_seconds: 10 }]);
+  });
+
+  it('refuses at the cap with 429, and never calls the provider', async () => {
+    const { uses, upstreamUrls } = deployPass({ cap: 60, used: 60 });
+    const res = createMockRes();
+
+    await callHandler(createMockReq('POST', { cookies: passCookie() }), res);
+
+    expect(res._statusCode).toBe(429);
+    expect(res._body).toEqual({ error: 'pass_quota_exceeded' });
+    // The whole point of checking first: a spent pass must not cost one more
+    // transcription that then has to be thrown away.
+    expect(upstreamUrls).toEqual([]);
+    expect(uses).toEqual([]);
+    expectNoLeaks(res);
+  });
+
+  it('refuses a pass that has been revoked', async () => {
+    const { upstreamUrls } = deployPass({ cap: 7200, used: 0, revoked: true });
+    const res = createMockRes();
+
+    await callHandler(createMockReq('POST', { cookies: passCookie() }), res);
+
+    expect(res._statusCode).toBe(401);
+    expect(res._body).toEqual({ error: 'locked' });
+    expect(upstreamUrls).toEqual([]);
+  });
+
+  it('refuses a caller with no pass at all', async () => {
+    const { upstreamUrls } = deployPass({ cap: 7200, used: 0 });
+    const res = createMockRes();
+
+    await callHandler(createMockReq('POST'), res);
+
+    expect(res._statusCode).toBe(401);
+    expect(upstreamUrls).toEqual([]);
+  });
+
+  it('does not charge a transcription that failed', async () => {
+    const { uses } = deployPass({
+      cap: 7200,
+      used: 0,
+      upstream: () => upstreamReply({ error: 'transcription_failed' }, 422),
+    });
+    const res = createMockRes();
+
+    await callHandler(createMockReq('POST', { cookies: passCookie() }), res);
+
+    expect(res._statusCode).toBe(422);
+    expect(uses).toEqual([]);
+  });
+
+  it('still answers the transcript when the usage write itself fails', async () => {
+    // The AI call has already been paid for. Failing the user's transcription
+    // over the bookkeeping would charge the operator twice and tell a visitor
+    // their meeting was lost when it was not.
+    const { uses } = deployPass({ cap: 7200, used: 0 });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('rpc/demo_pass_use_ai_seconds')) {
+        uses.push(JSON.parse(String(init?.body ?? '{}')) as RecordedUse);
+        return new Response('refused', { status: 500 });
+      }
+      if (url.startsWith(PASS_REST_URL)) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: PASS_ID,
+              label: 'Acme',
+              created_at: '2026-12-01T10:00:00.000Z',
+              expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+              revoked_at: null,
+              ai_seconds_cap: 7200,
+              ai_seconds_used: 0,
+              last_used_at: null,
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return upstreamReply(TRANSCRIPT_REPLY);
+    });
+    const res = createMockRes();
+
+    await callHandler(createMockReq('POST', { cookies: passCookie() }), res);
+
+    expect(res._statusCode).toBe(200);
+    expect((res._body as { transcript: unknown[] }).transcript).toHaveLength(2);
+    expect(uses).toHaveLength(1);
+  });
+
+  it('reads as a spent budget in the browser, not as a rate limit', async () => {
+    // lib/connectors/capture/local.ts turns a bodiless 429 into `rate_limited`,
+    // whose message says "wait a moment and press Retry". For a spent pass that
+    // is a promise the server will keep breaking, so the code has to survive the
+    // status and be translated on its own.
+    deployPass({ cap: 60, used: 60 });
+
+    /**
+     * The provider's own fetch, wired to the real handler. The wire bytes come
+     * from a Request serialising a FormData, exactly as the browser-contract
+     * suite above does it, so the boundary in the Content-Type is the encoder's
+     * own and not one this test invented.
+     */
+    const handlerAsFetch = (async (_input: unknown, init?: RequestInit) => {
+      const form = init?.body;
+      if (!(form instanceof FormData)) {
+        throw new Error('the provider must post a FormData body');
+      }
+      const wire = new Request('http://localhost/api/capture/transcribe', {
+        method: 'POST',
+        body: form,
+      });
+      const res = createMockRes();
+      await callHandler(
+        createMockReq('POST', {
+          cookies: passCookie(),
+          body: Buffer.from(await wire.arrayBuffer()),
+          contentType: wire.headers.get('content-type'),
+        }),
+        res,
+      );
+      return new Response(JSON.stringify(res._body ?? {}), {
+        status: res._statusCode === 0 ? 200 : res._statusCode,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof globalThis.fetch;
+
+    const error = await new LocalCaptureProvider({ fetchFn: handlerAsFetch })
+      .transcribeChunk(new Blob([CHUNK_BYTES], { type: 'audio/webm' }))
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+    expect(error).toBeInstanceOf(LocalCaptureError);
+    const failure = error as LocalCaptureError;
+    expect(failure.code).toBe('pass_quota_exceeded');
+    expect(failure.status).toBe(429);
+    expect(failure.message).toContain('AI budget');
+    expect(failure.message).not.toContain('Wait a moment and press Retry');
   });
 });

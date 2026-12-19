@@ -31,6 +31,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SlideContext } from '../../lib/connectors/capture/types.ts';
 import { runJob } from '../../lib/ai/router.ts';
 import { recordingFilename } from '../../lib/connectors/capture/local.ts';
+import { LLM_CALL_SECONDS, transcribedSeconds } from '../_lib/demoPasses.ts';
 import {
   audioFromForm,
   DEFAULT_SLIDE_TITLE,
@@ -38,6 +39,7 @@ import {
   parseGroundedFromForm,
   parseMultipart,
   readCaptureBody,
+  recordCaptureAiUse,
   sendJobError,
 } from './_request.ts';
 
@@ -54,8 +56,10 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // Front-door password, when the deployment has one. Runs before the body is
-  // read: an unadmitted request should not get as far as buffering a recording.
-  if (!enforceCaptureAccess(req, res)) return;
+  // read: an unadmitted request should not get as far as buffering a recording,
+  // and a pass with no AI budget left should not get there either.
+  const access = await enforceCaptureAccess(req, res);
+  if (access === null) return;
 
   const raw = await readCaptureBody(req, res, MAX_UPLOAD_BYTES);
   if (raw === null) return;
@@ -105,6 +109,15 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
       return;
     }
 
+    // The audio half of the bill, charged as soon as it is in hand. Written
+    // before the extraction runs so that a meeting whose cards fail has still
+    // accounted for the transcription it did get — the provider was paid for it
+    // either way.
+    await recordCaptureAiUse(
+      access.pass,
+      transcribedSeconds(transcribed.transcript, audio.size),
+    );
+
     // Job two: transcript to cards. A second resolution on purpose rather than
     // reusing the first result — the two jobs can legitimately be different
     // providers, and that is the entire point of the batch.
@@ -118,6 +131,10 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
       res.status(502).json({ error: 'capture_upstream_error' });
       return;
     }
+
+    // The LLM half. A fixed number rather than a measurement, because there is
+    // nothing to measure — see demoPasses.LLM_CALL_SECONDS.
+    await recordCaptureAiUse(access.pass, LLM_CALL_SECONDS);
 
     res.status(200).json({ cards: extracted.cards });
   } catch (err) {

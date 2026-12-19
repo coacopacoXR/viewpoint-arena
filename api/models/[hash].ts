@@ -26,7 +26,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   // Gate first, like the upload: an unadmitted connection gets nothing that
   // belongs to the room, and the model is the room's subject matter.
-  if (!requestIsAllowed(req)) {
+  if (!(await requestIsAllowed(req))) {
     res.status(401).json({ error: 'locked' });
     return;
   }

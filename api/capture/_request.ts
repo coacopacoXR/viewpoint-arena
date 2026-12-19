@@ -12,7 +12,8 @@
 // refused rather than ignored.
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { requestIsUnlocked } from '../_lib/accessControl.ts';
+import { resolveAccess, passOf } from '../_lib/accessGrant.ts';
+import { isAiBudgetSpent, recordAiUse, type DemoPass } from '../_lib/demoPasses.ts';
 import { BodyTooLargeError, readRawBodyLimited } from '../_lib/rawBody.ts';
 import type {
   ComponentTreeEntry,
@@ -25,6 +26,18 @@ import type {
 import { asAiJobError } from '../../lib/ai/router.ts';
 
 /**
+ * What a capture endpoint was admitted with.
+ *
+ * `pass` is null in password mode and on an install with no gate at all, which is
+ * exactly the set of deployments that have no AI budget to charge — so a handler
+ * can pass it straight to recordCaptureAiUse without a mode check of its own.
+ */
+export interface CaptureAccess {
+  /** The demo pass this request runs against, or null when there is none. */
+  pass: DemoPass | null;
+}
+
+/**
  * The front-door gate every capture endpoint sits behind.
  *
  * These routes SPEND something — a GPU, a cloud API key, an enterprise gateway's
@@ -35,15 +48,64 @@ import { asAiJobError } from '../../lib/ai/router.ts';
  * /_access_check subrequest), so this is the second of two doors rather than the
  * only one — which matters on Vercel, where there is no nginx.
  *
- * Sends the 401 itself and returns false, so a handler reads
- * `if (!enforceCaptureAccess(req, res)) return;` and cannot forget the early exit.
+ * In ACCESS_MODE=passes it also holds the AI BUDGET, and it holds it here rather
+ * than in each handler because "before any capture endpoint spends money" has to
+ * mean the same thing in all four of them. The check runs before the body is read:
+ * a pass that has spent its minutes should not cost the server a 200 MB upload to
+ * discover it.
+ *
+ * Answers the response itself and returns null, so a handler reads
+ * `const access = await enforceCaptureAccess(req, res); if (access === null) return;`
+ * and cannot forget the early exit.
  */
-export function enforceCaptureAccess(req: VercelRequest, res: VercelResponse): boolean {
-  if (!requestIsUnlocked(req as unknown as { cookies?: Record<string, string> })) {
+export async function enforceCaptureAccess(
+  req: VercelRequest,
+  res: VercelResponse,
+): Promise<CaptureAccess | null> {
+  const grant = await resolveAccess(req as unknown as { cookies?: Record<string, string> });
+  if (grant === null) {
     res.status(401).json({ error: 'locked' });
-    return false;
+    return null;
   }
-  return true;
+
+  const pass = passOf(grant);
+  if (pass !== null && isAiBudgetSpent(pass)) {
+    // 429, not 402 or 403: the request is well-formed and the caller is
+    // authenticated, they have simply run out — and 429 is the status the
+    // browser's capture clients already translate into "wait, then retry" prose.
+    // The code is in that same vocabulary, so the visitor reads "this demo's AI
+    // budget is used up" rather than a generic failure.
+    res.status(429).json({ error: 'pass_quota_exceeded' });
+    return null;
+  }
+
+  return { pass };
+}
+
+/**
+ * Charge a pass for AI it just used.
+ *
+ * Null pass, nothing to charge — which is every password-mode install, so this is
+ * a no-op there and the call sites need no mode check.
+ *
+ * NEVER FAILS THE REQUEST. The AI call has already been made and already cost the
+ * money by the time this runs; the transcription or extraction is in hand and the
+ * user is owed it. A bookkeeping write that cannot land is logged by
+ * demoPasses.recordAiUse and dropped, because the alternative — failing a
+ * transcription the provider has already been paid for — charges the operator
+ * twice and tells the visitor their meeting was lost when it was not.
+ *
+ * The flip side is deliberate and worth stating: a pass whose usage write keeps
+ * failing keeps working, because the cap is a budget guard on a demo, not a
+ * metered entitlement. Losing a few seconds of accounting beats locking a live
+ * meeting out.
+ */
+export async function recordCaptureAiUse(
+  pass: DemoPass | null,
+  seconds: number,
+): Promise<void> {
+  if (pass === null) return;
+  await recordAiUse(pass.id, seconds);
 }
 
 /**

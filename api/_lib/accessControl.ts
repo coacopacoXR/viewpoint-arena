@@ -180,6 +180,124 @@ export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ─── Which gate this deployment runs ────────────────────────────────────────
+
+export type AccessMode = 'password' | 'passes';
+
+/**
+ * The front-door mode, from ACCESS_MODE.
+ *
+ * 'password' — one shared password in ACCESS_PASSWORD_HASH, the behaviour every
+ * install has always had, and the DEFAULT: an unset, empty or unrecognised value
+ * all land here, so a `main`-style install that has never heard of this variable
+ * is byte-for-byte unchanged.
+ *
+ * 'passes' — one expiring, revocable, AI-budgeted password per demo recipient
+ * (docs/plan/hosted-demo-plan.md "Demo passes", api/_lib/demoPasses.ts). Only the
+ * hosted demo sets it. ACCESS_PASSWORD_HASH is NOT CONSULTED in this mode: the
+ * gate is the pass table, and a shared password sitting in the environment of a
+ * public demo would be a door nobody can revoke.
+ */
+export function accessMode(): AccessMode {
+  return process.env.ACCESS_MODE === 'passes' ? 'passes' : 'password';
+}
+
+// ─── The demo-pass cookie ───────────────────────────────────────────────────
+//
+// `vp_pass` is `<passId>.<expiresAtUnix>.<hmac>`, and it is what makes a pass
+// revocable in a way `vp_access` is not. Two weaknesses of the shared-password
+// token this one does not copy:
+//
+//   * `vp_access` is `HMAC(hash, 'vp_access')` — the SAME value for everyone who
+//     knows the password, so the server cannot tell one visitor from another.
+//     This cookie carries the pass id it was minted for, so every request can be
+//     answered with WHICH pass admitted it, and that is what the AI budget is
+//     charged to.
+//   * `vp_access` carries no expiry. This one carries the pass's own, in the
+//     clear and inside the MAC, so a stale cookie is refused by arithmetic before
+//     the database is asked anything.
+//
+// THE SIGNING KEY IS JWT_SECRET, WITH A LABEL — not a new PASS_COOKIE_SECRET.
+// A passes deployment always has JWT_SECRET: PostgREST and Realtime verify tokens
+// with it and api/_lib/serviceRole.ts mints with it, so the pass table itself is
+// unreachable without it. A second variable would be a second thing an operator
+// can leave empty, and an empty signing key means either "no pass can ever be
+// honoured" or "cookies are unsigned" — one is a silent outage and the other is a
+// hole. The label is what keeps the two token kinds apart: the MAC is taken over
+// `vp_pass_cookie\n<passId>.<expiresAtUnix>`, which is not a JWT signing input
+// (`<b64url header>.<b64url claims>`), so no string that verifies as one can
+// verify as the other, in either direction.
+
+/** The cookie a passes-mode unlock sets. */
+export const PASS_COOKIE_NAME = 'vp_pass';
+
+/** The label folded into the MAC. See the block comment above. */
+const PASS_COOKIE_LABEL = 'vp_pass_cookie';
+
+/** The key the pass cookie is signed with. Empty means no pass can be honoured. */
+export function passCookieSecret(): string {
+  return process.env.JWT_SECRET ?? '';
+}
+
+/** What a verified `vp_pass` cookie says. */
+export interface PassCookie {
+  passId: string;
+  /** Epoch SECONDS, matching the value that was signed. */
+  expiresAtUnix: number;
+}
+
+/**
+ * Mint a `vp_pass` cookie value for a pass.
+ *
+ * A uuid has no `.` in it, which is what makes the three-part split in
+ * parsePassCookie unambiguous — the format is only decodable because the id
+ * cannot contain the separator.
+ */
+export function signPassCookie(
+  passId: string,
+  expiresAtUnix: number,
+  secret: string,
+): string {
+  const mac = createHmac(HASH_ALGO, secret)
+    .update(`${PASS_COOKIE_LABEL}\n${passId}.${expiresAtUnix}`)
+    .digest('hex');
+  return `${passId}.${expiresAtUnix}.${mac}`;
+}
+
+/**
+ * Verify a `vp_pass` cookie: well-formed, MAC correct, and not past the expiry it
+ * carries. Null for anything else, including an empty signing key — a deployment
+ * that cannot sign a cookie must not honour one either.
+ *
+ * The expiry is checked HERE rather than left to the database read that follows,
+ * so a cookie outliving its pass costs an HMAC and not a query.
+ */
+export function parsePassCookie(
+  cookie: string | undefined,
+  secret: string,
+  nowMs: number = Date.now(),
+): PassCookie | null {
+  if (!cookie || secret === '') return null;
+  const parts = cookie.split('.');
+  if (parts.length !== 3) return null;
+  const [passId, expiresRaw, mac] = parts;
+  if (!passId || !expiresRaw || !mac) return null;
+
+  const expiresAtUnix = Number(expiresRaw);
+  if (!Number.isInteger(expiresAtUnix) || expiresAtUnix <= 0) return null;
+
+  const expected = signPassCookie(passId, expiresAtUnix, secret);
+  const a = Buffer.from(expected.slice(expected.lastIndexOf('.') + 1), 'hex');
+  const b = Buffer.from(mac, 'hex');
+  // A length mismatch means the caller sent something that is not a hex MAC at
+  // all. Refusing on length is not a timing leak worth defending: the MAC is
+  // 32 bytes of HMAC output and its length is public.
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+  if (expiresAtUnix * 1000 <= nowMs) return null;
+  return { passId, expiresAtUnix };
+}
+
 /**
  * Whether this request may proceed past the front door.
  *
@@ -187,11 +305,11 @@ export function delay(ms: number): Promise<void> {
  * to stay open stays open) or when the request carries a valid `vp_access`
  * cookie.
  *
- * This is what the endpoints that SPEND something — a GPU, a cloud API key —
- * are held to. The password used to guard only the UI: the capture routes
- * attach their own upstream credential for every caller, so anyone who could
- * reach the origin could make the deployment transcribe audio or bill a
- * provider without ever seeing a screen.
+ * PASSWORD MODE ONLY. This is synchronous, and in passes mode the answer depends
+ * on a database read — whether the pass the cookie names is still active — so
+ * nothing here can answer it. Use `resolveAccess` in api/_lib/accessGrant.ts,
+ * which handles both modes and says WHICH pass admitted the request; every caller
+ * that used to call this one now calls that.
  */
 export function requestIsUnlocked(
   req: { cookies?: Record<string, string> },

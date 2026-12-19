@@ -21,11 +21,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { runJob } from '../../lib/ai/router.ts';
 import { recordingFilename } from '../../lib/connectors/capture/local.ts';
+import { transcribedSeconds } from '../_lib/demoPasses.ts';
 import {
   audioFromForm,
   enforceCaptureAccess,
   parseMultipart,
   readCaptureBody,
+  recordCaptureAiUse,
   sendJobError,
 } from './_request.ts';
 
@@ -43,8 +45,10 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
 
   // Front-door password, when the deployment has one. Same gate as every other
   // capture endpoint — this one accepts audio, so it gets the same treatment as
-  // the one that accepts a whole recording.
-  if (!enforceCaptureAccess(req, res)) return;
+  // the one that accepts a whole recording. In passes mode it is also where the
+  // AI budget is checked, and it answers the pass to charge.
+  const access = await enforceCaptureAccess(req, res);
+  if (access === null) return;
 
   const raw = await readCaptureBody(req, res, MAX_UPLOAD_BYTES);
   if (raw === null) return;
@@ -72,6 +76,12 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
       res.status(502).json({ error: 'capture_upstream_error' });
       return;
     }
+    // Charged AFTER the call succeeds: a transcription that failed was not a
+    // service this pass received, and billing it would spend somebody's demo
+    // minutes on a provider outage. The seconds come from the provider's own
+    // answer where it gave timings, and from the upload's size where it did not —
+    // see demoPasses.transcribedSeconds for both.
+    await recordCaptureAiUse(access.pass, transcribedSeconds(result.transcript, audio.size));
     // The wire shape the browser already validates: camelCase chunks, no envelope
     // metadata. A live-transcript line that arrives with a `took 4.2s` key on it is
     // a rejected response, not a cosmetic difference.

@@ -24,7 +24,7 @@ import { loadConfig } from '../../lib/config/loadConfig.ts';
 import { modelStorageOf } from '../../lib/config/schema.ts';
 import { createModelStore, type ModelStore } from '../../lib/storage/modelStore.ts';
 import { modelFileExtension, SUPPORTED_EXTENSIONS } from '../../utils/modelFormats.ts';
-import { requestIsUnlocked } from './accessControl.ts';
+import { resolveAccess } from './accessGrant.ts';
 
 /**
  * The upload ceiling, and the one the whole model pipeline agrees on:
@@ -73,9 +73,16 @@ export async function resolveModelStore(): Promise<ModelStore | null> {
  * unadmitted connection does not get. Serving the same bytes to anyone who can
  * reach the origin would undo that by another door. On an install with no
  * front-door password this is true for every request, exactly as elsewhere.
+ *
+ * ASYNC since demo passes: in ACCESS_MODE=passes the answer depends on whether the
+ * pass the `vp_pass` cookie names is still active in the database, which is a read
+ * (served from api/_lib/demoPasses.ts's short cache). Revoking a pass therefore
+ * also cuts off the model bytes its holder was serving themselves, not just the AI
+ * budget. In password mode resolveAccess answers from the cookie alone and nothing
+ * is queried, so the behaviour is what it always was.
  */
-export function requestIsAllowed(req: VercelRequest): boolean {
-  return requestIsUnlocked(req);
+export async function requestIsAllowed(req: VercelRequest): Promise<boolean> {
+  return (await resolveAccess(req)) !== null;
 }
 
 /**

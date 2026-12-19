@@ -1464,6 +1464,109 @@ begin
 end $$;
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- Demo passes (added 2026-12-19, docs/plan/hosted-demo-plan.md "Demo passes").
+-- One row per company the hosted demo is shown to: a label, a generated
+-- password, an expiry, and a budget of AI seconds. api/_lib/demoPasses.ts is the
+-- only reader and writer, and it reaches the table the same way
+-- lib/ai/settingsStore.ts reaches app_settings — with a service-role JWT that
+-- only the api container can mint.
+--
+-- `password_hash` is the SAME salted format api/_lib/accessControl.ts uses for
+-- the shared front-door password (<16-hex-salt>:<64-hex-sha256>), so a pass and
+-- the shared password cannot be verified by different code. The plaintext is
+-- generated server-side and returned to the admin exactly once, at creation; it
+-- is never stored and never leaves the api.
+--
+-- LOCKED DOWN EXACTLY LIKE app_settings, for the same reason and by the same two
+-- mechanisms: RLS enabled with NO POLICIES (which in Postgres means deny), and no
+-- table-level grant to anon or authenticated (because a grant is checked BEFORE
+-- RLS). A pass row is a credential — with select on this table the published anon
+-- key could read every hash and crack one offline, and with update it could lift
+-- its own expiry or zero its own usage. The revoke for it sits in the same last
+-- position as app_settings', after the blanket grant below.
+-- ─────────────────────────────────────────────────────────────────────────────
+create table if not exists demo_passes (
+  id uuid primary key default gen_random_uuid(),
+  label text not null,
+  password_hash text not null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  revoked_at timestamptz,
+  ai_seconds_cap integer not null,
+  ai_seconds_used integer not null default 0,
+  last_used_at timestamptz
+);
+
+alter table demo_passes enable row level security;
+
+-- No policies, and the drops are here so a re-run of this file removes any an
+-- earlier version or a hand edit left behind — the same reasoning as the
+-- app_settings block immediately above.
+do $$
+declare
+  policy_name text;
+begin
+  for policy_name in
+    select polname from pg_policy
+    where polrelid = 'public.demo_passes'::regclass
+  loop
+    execute format('drop policy %I on public.demo_passes', policy_name);
+  end loop;
+end $$;
+
+-- ─── Spending a pass's AI budget ────────────────────────────────────────────
+--
+-- A function, and not a PATCH from the api, because the increment has to be
+-- ATOMIC. Two live-transcript chunks arriving together would otherwise each read
+-- ai_seconds_used, add their own duration and write the same number back, and the
+-- pass would be billed for one of them. One UPDATE under the row lock cannot lose
+-- a write, and PostgREST has no way to express `column = column + n` in a PATCH —
+-- an RPC call is how this stack asks the database to do arithmetic (the same
+-- reason adopt_review_line and delete_review above are functions).
+--
+-- Returns the new total so the caller can see the cap being crossed without a
+-- second read. `greatest(0, …)` because a negative duration would be a way to
+-- refund a pass, and the api computes the number from a provider's answer.
+--
+-- `security definer` and executable by the service role ALONE, exactly like
+-- delete_review above: EXECUTE goes to PUBLIC by default on a new function and
+-- the table-level grants further down this file do not cover functions, so
+-- without the revoke the published anon key could spend — or refund — any pass's
+-- budget.
+-- ─────────────────────────────────────────────────────────────────────────────
+create or replace function demo_pass_use_ai_seconds(p_id uuid, p_seconds integer)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_used integer;
+begin
+  update demo_passes
+     set ai_seconds_used = ai_seconds_used + greatest(0, p_seconds),
+         last_used_at = now()
+   where id = p_id
+  returning ai_seconds_used into v_used;
+
+  -- Null when no row matched: a pass deleted mid-request. Not an error the
+  -- caller can do anything about, and the transcription it is answering for has
+  -- already happened.
+  return v_used;
+end;
+$$;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    revoke all on function public.demo_pass_use_ai_seconds(uuid, integer) from public, anon, authenticated;
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant execute on function public.demo_pass_use_ai_seconds(uuid, integer) to service_role;
+  end if;
+end $$;
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- Grants for the self-hosted PostgREST stack.
 --
 -- On a bundled install the deploy/db/roles.sql init script creates the anon
@@ -1543,6 +1646,8 @@ end $$;
 -- that grants new tables to anon and authenticated as they are created, which
 -- is why revoking here is not enough on its own for a table added later: any
 -- new table holding a secret needs its own revoke in this same position.
+-- demo_passes is the second such table, and its revoke sits beside
+-- app_settings' for exactly that reason: a row there is a credential too.
 --
 -- Idempotent like everything else in this file, so install.sh re-applying it on
 -- every run keeps the two mechanisms agreeing after an upgrade.
@@ -1551,5 +1656,6 @@ do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     revoke all on public.app_settings from anon, authenticated;
+    revoke all on public.demo_passes from anon, authenticated;
   end if;
 end $$;

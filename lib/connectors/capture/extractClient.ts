@@ -177,6 +177,18 @@ async function toEndpointError(
           `there is nothing to fix client-side.`,
         response.status,
       );
+    case 'pass_quota_exceeded':
+      // The demo pass has spent its AI minutes (api/capture/_request.ts). Kept
+      // distinct from every failure below: those are things an operator can fix,
+      // and this one is a budget that has run out, where the only fix is a new
+      // pass from whoever arranged the demo.
+      return new CaptureEndpointError(
+        code,
+        `${WHERE}: this demo's AI budget is used up, so no more insight cards can ` +
+          `be extracted. The room and everything already captured still work. ` +
+          `Ask whoever arranged the demo for a fresh pass.`,
+        response.status,
+      );
     case 'capture_upstream_error':
       return new CaptureEndpointError(
         code,

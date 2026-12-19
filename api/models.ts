@@ -51,7 +51,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   // Gate before anything else, and before the body is read: a locked-out caller
   // gets the same answer as every other endpoint gives it, and does not get to
   // make this process buffer 200 MB on the way.
-  if (!requestIsAllowed(req)) {
+  if (!(await requestIsAllowed(req))) {
     res.status(401).json({ error: 'locked' });
     return;
   }

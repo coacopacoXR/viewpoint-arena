@@ -17,11 +17,11 @@ We chose one server over splitting across Vercel, PartyKit Cloud and Supabase Cl
 - **No GPU needed.** Whisper and Ollama move to cloud APIs, so the box only routes requests.
 - **A domain with HTTPS (Let's Encrypt).** Browsers only allow the microphone and camera over HTTPS.
 - **The TURN relay stays on** so video calls work through corporate firewalls and mobile networks.
-- **Access control on.** A front-door password or accounts, so a shared link is not an open room.
+- **A password per demo.** Every demo we send out gets its own demo pass (see below), so a shared link is never an open room.
 
 ## Demo branch
 
-The demo lives on its own branch, `demo/hosted`, kept as a thin layer over `main` so it rebases cleanly when `main` moves. It adds files rather than changing product code:
+The demo lives on its own branch, `demo`, kept as a thin layer over `main` so it rebases cleanly when `main` moves. It adds files rather than changing product code:
 
 1. `docker-compose.demo.yml`: an override that drops the `ollama` and `whisper` services and slims `capture-service`.
 2. `.env.demo.example`: the domain, the AI provider keys and `COMPOSE_PROFILES=turn` (no local capture).
@@ -59,14 +59,26 @@ The server carries room sync, the API, the database and the TURN relay for peopl
 
 **Later phase: a media server (SFU).** Larger meetings will need it, and we plan to do it. Each person sends their video once to a media server, such as LiveKit (self-hosted or LiveKit Cloud), which forwards it to the others. That takes video meetings to 20–50 people. It replaces the call layer in `lib/useWebRTC.ts`, so it is its own project, and it needs a larger server or LiveKit Cloud.
 
+## Demo passes: a password per demo
+
+Every demo we send out gets its own password, so the server and the AI budget are used only by people we invited. Today the app has one shared front-door password (`ACCESS_PASSWORD_HASH`), and an unlock lasts 30 days with no way to cut one person off. That is not enough for a public demo.
+
+A demo pass replaces it on the demo branch:
+
+- **One pass per recipient or company**, made by an admin: a label ("Acme, Jan 12"), a generated password, and an expiry date (default 7 days).
+- **Revocable.** Revoking or expiring a pass signs out everyone who used it, because the access cookie records which pass it came from and is checked against it.
+- **A usage cap per pass**, such as a number of meeting minutes sent to the AI. When it runs out, capture stops for that pass and the 3D room keeps working.
+- **Visible use.** The admin screen lists each pass with its last use and AI minutes spent.
+
 ## Steps
 
-1. Create `demo/hosted` and add the Compose override and the environment example.
+1. Create `demo` and add the Compose override and the environment example.
 2. Route the capture jobs to the cloud providers and test locally with Ollama and Whisper switched off.
-3. Set up the server, domain and HTTPS, then deploy with the install script.
-4. Hold a test meeting with 2–3 people, then tune the extraction prompt, cost limits and rate limits.
-5. Share the demo link.
-6. Later phase: replace peer-to-peer calls with a media server for bigger meetings.
+3. Build demo passes: per-demo passwords with expiry, revocation and an AI usage cap.
+4. Set up the server, domain and HTTPS, then deploy with the install script.
+5. Hold a test meeting with 2–3 people, then tune the extraction prompt, cost limits and rate limits.
+6. Make a pass for each demo and send the link with its password.
+7. Later phase: replace peer-to-peer calls with a media server for bigger meetings.
 
 ## Costs and open decisions
 
@@ -80,5 +92,5 @@ Open decisions:
 
 - [ ] What monthly spend limit to set on the AI keys.
 - [ ] Which domain the demo runs on.
-- [ ] Front-door password or individual accounts for visitors.
+- [ ] Default expiry and AI usage cap for a demo pass.
 - [ ] When to start the media server phase, and whether to self-host it or use LiveKit Cloud.

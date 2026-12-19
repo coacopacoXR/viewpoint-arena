@@ -66,3 +66,6 @@ docs/paper/
 .env
 .env.*
 !.env.example
+# Templates hold no secrets, only the names of them: the demo one must stay
+# tracked even though the `.env.*` rule above would otherwise swallow it.
+!.env.demo.example

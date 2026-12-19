@@ -1,0 +1,121 @@
+# Hosted-demo override — cloud AI, no GPU, one 8 GB box.
+#
+#     COMPOSE_FILE=docker-compose.yml:docker-compose.demo.yml
+#     COMPOSE_PROFILES=turn
+#     docker compose up -d
+#
+# which is exactly what
+#
+#     docker compose -f docker-compose.yml -f docker-compose.demo.yml \
+#       --profile turn up -d
+#
+# does by hand. `.env.demo.example` is the template for the demo server's .env,
+# and docs/plan/hosted-demo-plan.md is the plan this file is step 1 of.
+#
+# The public demo runs the same stack as a self-hosted install on ONE small
+# cloud server (Hetzner CX32 class: 4 vCPU, 8 GB RAM, no GPU). Every AI job goes
+# to a cloud provider instead of to local hardware — OpenAI transcribes,
+# Anthropic writes the cards and the minutes — so nothing on this box loads
+# Whisper or an LLM, and the ceilings below are set for the services that are
+# left. Which provider each job goes to is decided by viewpoint.config.ts and
+# lib/ai/router.ts, i.e. by plan step 2, not by this file.
+#
+# `main`'s self-hosted install does NOT use this file. install.sh writes
+# COMPOSE_FILE=docker-compose.yml (:docker-compose.gpu.yml when the operator
+# answered yes to the GPU question) and no other override, so a normal install
+# never sees these profile gates or these limits.
+#
+# ── WHAT THIS FILE CHANGES ───────────────────────────────────────────────────
+#
+#   capture-service  Behind the `capture-local` profile, which the demo does not
+#                    activate, so the container is never created: no 4 CPU / 6 GB
+#                    ceiling reserved on an 8 GB box, and the image is not even
+#                    built. Safe to gate because nothing in the stack
+#                    `depends_on` it — capture-service has no dependants and, per
+#                    its own comment in docker-compose.yml, deliberately no
+#                    dependencies of its own. `api` starts and serves with the
+#                    container absent: CAPTURE_SERVICE_URL still interpolates to
+#                    a name that simply does not resolve, and only a job
+#                    lib/ai/router.ts resolves to `builtin` ever dials it.
+#
+# ── WHAT IT DELIBERATELY DOES NOT REDEFINE ───────────────────────────────────
+#
+#   ollama, whisper  docker-compose.yml already gates them: ollama behind
+#                    `capture-local` and whisper behind `whisper`. With
+#                    COMPOSE_PROFILES=turn neither starts, and their 10 g and 6 g
+#                    ceilings go with them. Repeating them here would be a second
+#                    definition to keep in sync for no effect.
+#
+#   n8n, auth, tailscale   Also profile-gated in the base file (`n8n`,
+#                    `identity`, `tailscale`), and none of those profiles is in
+#                    the demo's COMPOSE_PROFILES.
+#
+# Everything else keeps the base file's settings. nginx-proxy, app, rest,
+# db-backup and coturn idle in the tens of MB — coturn already carries a 256 m
+# ceiling in the base file — and api/partykit are Node servers whose working set
+# is bounded by the rooms they hold, so no limit is invented for them: on a demo
+# box an api killed by its own ceiling mid-request is worse than one that grows.
+
+services:
+  # ── Local capture: not on the demo box ─────────────────────────────────────
+  # The demo's audio goes to a cloud transcription API, so the service that
+  # would have run Whisper and called an LLM has nothing to do. See the block
+  # comment above for why gating it is safe for `api`.
+  #
+  # Adding `capture-local` to COMPOSE_PROFILES brings it back, which is how you
+  # test the built-in path against the demo's own database — but it brings the
+  # 6 GB ceiling with it, so do that on a bigger machine.
+  capture-service:
+    profiles:
+      - capture-local
+
+  # ── CAD tessellation ───────────────────────────────────────────────────────
+  # Runs on the demo (a visitor imports a STEP file and the browser should not
+  # have to tessellate it), but not with the base file's ceiling: 6 g on an 8 GB
+  # box leaves nothing for postgres, the room server and the page cache, and one
+  # large conversion is enough to put the host into swap.
+  #
+  # The base file's own rule for this ceiling is that it must be a multiple of
+  # CONVERT_MAX_UPLOAD_BYTES times CONVERT_CONCURRENCY, because tessellation
+  # holds roughly six times the file size in memory. Both move together here:
+  # a 100 MB upload cap times ~6 is a ~600 MB working set, which a 2 g ceiling
+  # covers with room for the OpenCascade runtime and a spike. 2 CPU because a
+  # conversion is single-job by default anyway and the box has 4 cores that the
+  # room server and postgres need during a live meeting.
+  convert-service:
+    environment:
+      CONVERT_MAX_UPLOAD_BYTES: ${CONVERT_MAX_UPLOAD_BYTES:-104857600}
+    deploy:
+      resources:
+        limits:
+          cpus: '${CONVERT_CPUS:-2}'
+          memory: ${CONVERT_MEM_LIMIT:-2g}
+
+  # ── Database ───────────────────────────────────────────────────────────────
+  # No ceiling in the base file, and this is the one service that must not be
+  # starved: it holds every room's tracker rows, the curated reviews and the
+  # audit log. 1 g is generous for a demo's handful of concurrent rooms — an
+  # idle supabase/postgres with the extensions this stack loads sits in the
+  # few-hundred-MB range — while still stopping a runaway query from taking the
+  # host down with it.
+  #
+  # Raise it here rather than in .env if the demo grows; postgres reads its own
+  # tuning from the image's postgresql.conf, not from this limit.
+  db:
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ── Supabase Realtime ──────────────────────────────────────────────────────
+  # A BEAM VM, and the heaviest of the services the base file leaves uncapped:
+  # it holds a presence channel per room and polls the database constantly.
+  # 768 m is above what a demo's rooms need and below what would hurt the rest
+  # of the box if it leaked. The cost of being wrong is documented in the base
+  # file: without realtime the app falls back to polling every 5 s, so an OOM
+  # here degrades a demo rather than ending it.
+  realtime:
+    deploy:
+      resources:
+        limits:
+          memory: 768m

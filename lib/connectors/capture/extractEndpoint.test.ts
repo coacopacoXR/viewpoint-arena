@@ -435,7 +435,7 @@ describe('api/capture/extract — behaviour', () => {
     expect(calls[0].headers['anthropic-version']).toBe('2023-06-01');
     // Anthropic takes the system prompt as a top-level field, not a message.
     expect(typeof calls[0].body.system).toBe('string');
-    expect(calls[0].body.temperature).toBe(0);
+    expect(calls[0].body.temperature).toBeUndefined();
     expect(calls[0].body.max_tokens).toBe(4096);
     // No JSON mode on the Messages API, so nothing asks for one and the parser
     // unwraps the fence Anthropic habitually adds instead.

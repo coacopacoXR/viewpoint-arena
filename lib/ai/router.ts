@@ -735,7 +735,11 @@ async function openAiTranscribe(
   const form = audioForm(input, 'file');
   // OpenAI's own field name is `file`, not `audio`.
   form.append('model', model);
-  form.append('response_format', 'verbose_json');
+  // Only whisper-1 returns timed segments. The gpt-4o*-transcribe models refuse
+  // verbose_json with a 400 and answer `json`, a bare { text }, which
+  // segmentsFromOpenAiAnswer already reads as one untimed segment. A live chunk
+  // is a few seconds long, so losing timing inside it costs little.
+  form.append('response_format', model.startsWith('whisper') ? 'verbose_json' : 'json');
 
   const payload = await postForm(
     options,
@@ -1294,7 +1298,9 @@ async function anthropicMessages(
     {
       model: requireModel(job),
       max_tokens: MAX_OUTPUT_TOKENS,
-      temperature: 0,
+      // No temperature: Claude Sonnet 5.5 and later answer a non-default one with
+      // a 400, and API versions from 2026-10-21 refuse it on every model. The
+      // strict card parser, not sampling, is what keeps the output usable.
       system,
       messages: [{ role: 'user', content: userPrompt }],
     },

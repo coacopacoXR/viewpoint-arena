@@ -716,6 +716,26 @@ describe('router — what each provider is sent', () => {
     ]);
   });
 
+  it('asks the gpt-4o transcribe models for json, since they refuse verbose_json', async () => {
+    const fetchStub = stubFetch(jsonResponse({ text: 'The bracket weld will crack.' }));
+    const { runJob, silentWav } = await router();
+    const result = await runJob(
+      'transcription',
+      { audio: silentWav(), filename: 'chunk.webm', contentType: 'audio/webm' },
+      {
+        resolved: resolved('transcription', 'openai', {
+          secret: FAKE_KEY,
+          model: 'gpt-4o-mini-transcribe',
+        }),
+        fetchFn: fetchStub.fetchFn,
+        env: {},
+      },
+    );
+    expect(fetchStub.last().form?.response_format).toBe('json');
+    if (result.job !== 'transcription') throw new Error('wrong job');
+    expect(result.transcript.map((c) => c.text)).toEqual(['The bracket weld will crack.']);
+  });
+
   it('accepts a plain { text } transcription answer from a server that ignores verbose_json', async () => {
     const fetchStub = stubFetch(jsonResponse({ text: 'The whole recording in one line.' }));
     const { runJob, silentWav } = await router();
@@ -745,7 +765,8 @@ describe('router — what each provider is sent', () => {
     expect(call.headers['anthropic-version']).toBe('2023-06-01');
     // Anthropic has no JSON mode; the parser unwraps a fence instead.
     expect(call.json?.response_format).toBeUndefined();
-    expect(call.json).toMatchObject({ model: 'claude-sonnet-4-5', max_tokens: 4096, temperature: 0 });
+    expect(call.json).toMatchObject({ model: 'claude-sonnet-4-5', max_tokens: 4096 });
+    expect(call.json?.temperature).toBeUndefined();
     expect(call.json?.system).toBe(EXTRACTION_SYSTEM_PROMPT);
   });
 

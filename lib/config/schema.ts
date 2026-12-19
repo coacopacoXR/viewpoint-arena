@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerCanDoJob } from '../ai/providers.ts';
 
 const ENV_VAR_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 
@@ -59,6 +60,60 @@ const plmSchema = z.discriminatedUnion('provider', [
   noPlm,
 ]);
 
+// ── Per-job AI providers ─────────────────────────────────────────────────────
+//
+// The `capture` block names ONE provider for the whole meeting AI, and that is
+// not always an answer: Anthropic has no audio API, so `provider: 'anthropic'`
+// says nothing about transcription and lib/ai/router.ts lets that job fall
+// through to `builtin` — the Whisper this stack ships with. A deployment that
+// runs no local AI at all (the hosted demo, docs/plan/hosted-demo-plan.md) then
+// has no transcription until somebody configures it by hand in the admin console
+// after every fresh database.
+//
+// `jobs` is the reproducible answer: a per-job override of the block's own
+// provider, which the router reads BETWEEN an admin-console setting and the
+// block itself. It lives on the two cloud variants only, because those are the
+// two whose credential is an env var NAME this file can point at; `mock`,
+// `local` and `ollamaDirect` describe a stack with no per-job choice to make,
+// and a provider that needs more than an id and a key (a webhook, an
+// OpenAI-compatible gateway, Azure) is configured in the admin console, which
+// already outranks this file.
+
+/** The jobs an override may name. Mirrors AiJob in lib/ai/providers.ts. */
+const CAPTURE_JOBS = ['transcription', 'cards', 'summary'] as const;
+
+const captureJobOverride = z.object({
+  provider: z.enum(['openai', 'anthropic']),
+  model: z.string().min(1, 'capture.jobs.model is required'),
+  apiKeyEnv: envVarName,
+});
+
+const captureJobsSchema = z
+  .object({
+    transcription: captureJobOverride.optional(),
+    cards: captureJobOverride.optional(),
+    summary: captureJobOverride.optional(),
+  })
+  .superRefine((jobs, ctx) => {
+    for (const job of CAPTURE_JOBS) {
+      const override = jobs[job];
+      // providerCanDoJob is the same answer the router and the admin dropdown
+      // give, so a config cannot name a combination that would only fail during
+      // a meeting. Importing it is safe from here: lib/ai/providers.ts is a
+      // browser module by design — no node: builtin, no process.env, no
+      // credential, no vendor host — which lib/ai/__tests__/bundleIsolation.test.ts
+      // and lib/connectors/capture/capture.security.test.ts both pin.
+      if (override === undefined || providerCanDoJob(override.provider, job)) continue;
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          `capture.jobs.${job} names the '${override.provider}' provider, which cannot do ` +
+          `the ${job} job — lib/ai/providers.ts lists the jobs each provider answers`,
+        path: [job, 'provider'],
+      });
+    }
+  });
+
 const captureSchema = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('mock') }),
   z.object({
@@ -69,11 +124,13 @@ const captureSchema = z.discriminatedUnion('provider', [
     provider: z.literal('openai'),
     model: z.string().min(1, 'capture.model is required'),
     apiKeyEnv: envVarName,
+    jobs: captureJobsSchema.optional(),
   }),
   z.object({
     provider: z.literal('anthropic'),
     model: z.string().min(1, 'capture.model is required'),
     apiKeyEnv: envVarName,
+    jobs: captureJobsSchema.optional(),
   }),
   z.object({
     provider: z.literal('ollamaDirect'),

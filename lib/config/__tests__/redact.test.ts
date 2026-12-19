@@ -352,3 +352,46 @@ describe('redactConfig — modelStorage', () => {
     expect(redactConfig(fullSecretConfig).modelStorage).toEqual({ provider: 'local' });
   });
 });
+
+// ─── capture.jobs (per-job AI providers) ────────────────────────────────────
+//
+// The demo's capture block names TWO providers and TWO env var names. The
+// browser needs neither: lib/ai/router.ts decides which vendor answers a job
+// when it answers it, and an override's apiKeyEnv is a variable NAME holding a
+// cloud credential — the same deployment internal as every other *Env field this
+// redactor exists to strip.
+
+describe('redactConfig — capture.jobs', () => {
+  const demoCapture = {
+    provider: 'anthropic' as const,
+    model: 'claude-sonnet-5-5',
+    apiKeyEnv: 'ANTHROPIC_API_KEY',
+    jobs: {
+      transcription: {
+        provider: 'openai' as const,
+        model: 'gpt-4o-mini-transcribe',
+        apiKeyEnv: 'OPENAI_API_KEY',
+      },
+    },
+  };
+
+  it('exposes the block provider and model, and nothing about the override', () => {
+    const result = redactConfig({ ...fullSecretConfig, capture: demoCapture });
+    expect(result.capture).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-5' });
+    expect(Object.keys(result.capture).sort()).toEqual(['model', 'provider']);
+  });
+
+  it('never exposes an override, its provider, its model, or the variable it names', () => {
+    const json = JSON.stringify(redactConfig({ ...fullSecretConfig, capture: demoCapture }));
+
+    expect(json).not.toContain('jobs');
+    // Which vendor answers a job is not the browser's business either.
+    expect(json).not.toContain('openai');
+    expect(json).not.toContain('gpt-4o-mini-transcribe');
+    for (const name of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY']) {
+      expect(json, `leaked the env var name ${name}`).not.toContain(name);
+    }
+    expect(json).not.toContain('apiKeyEnv');
+    expect(json).not.toMatch(/"[A-Za-z]*Env"/);
+  });
+});

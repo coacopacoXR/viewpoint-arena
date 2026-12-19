@@ -736,3 +736,161 @@ describe('configSchema — modelStorage', () => {
     expect(first).toEqual(second);
   });
 });
+
+// ─── capture.jobs (per-job AI providers) ────────────────────────────────────
+//
+// The hosted demo needs ONE FILE to say "Anthropic for the cards and the
+// minutes, OpenAI for the audio": Anthropic has no audio API, so a single
+// `capture.provider: 'anthropic'` leaves transcription to the built-in Whisper —
+// which a deployment that starts no capture-service does not have. The override
+// is refused HERE rather than at call time, because a config that validates and
+// then 503s during a meeting is exactly the failure the rest of this schema
+// exists to prevent.
+
+describe('configSchema — capture.jobs', () => {
+  /** The demo's block, minus the override under test. */
+  const anthropicCapture = {
+    provider: 'anthropic' as const,
+    model: 'claude-sonnet-5-5',
+    apiKeyEnv: 'ANTHROPIC_API_KEY',
+  };
+
+  const openAiTranscription = {
+    provider: 'openai' as const,
+    model: 'gpt-4o-mini-transcribe',
+    apiKeyEnv: 'OPENAI_API_KEY',
+  };
+
+  it('accepts the demo: anthropic for the block, openai for transcription', () => {
+    const parsed = configSchema.parse({
+      ...validOnshapeConfig,
+      capture: { ...anthropicCapture, jobs: { transcription: openAiTranscription } },
+    });
+    expect(parsed.capture).toEqual({
+      ...anthropicCapture,
+      jobs: { transcription: openAiTranscription },
+    });
+  });
+
+  it('accepts an override on the openai variant, and of all three jobs', () => {
+    // Nothing about the rung is anthropic-specific: the mirror image of the demo
+    // is OpenAI for the block with Anthropic doing the cards.
+    const parsed = configSchema.parse({
+      ...validOnshapeConfig,
+      capture: {
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        apiKeyEnv: 'OPENAI_API_KEY',
+        jobs: {
+          transcription: openAiTranscription,
+          cards: { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyEnv: 'ANTHROPIC_API_KEY' },
+          summary: { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKeyEnv: 'ANTHROPIC_API_KEY' },
+        },
+      },
+    });
+    expect(parsed.capture).toMatchObject({ provider: 'openai' });
+  });
+
+  it('is optional, so a config written before per-job providers existed still validates', () => {
+    const parsed = configSchema.parse({ ...validOnshapeConfig, capture: anthropicCapture });
+    expect(parsed.capture).not.toHaveProperty('jobs');
+  });
+
+  it('refuses anthropic for transcription, naming the job and the provider', () => {
+    const result = configSchema.safeParse({
+      ...validOnshapeConfig,
+      capture: {
+        ...anthropicCapture,
+        jobs: {
+          transcription: {
+            provider: 'anthropic',
+            model: 'claude-sonnet-5-5',
+            apiKeyEnv: 'ANTHROPIC_API_KEY',
+          },
+        },
+      },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      const msg = JSON.stringify(result.error.issues);
+      // Both halves of the answer an operator needs: WHICH job, WHICH provider.
+      expect(msg).toMatch(/transcription/);
+      expect(msg).toMatch(/anthropic/);
+      expect(msg).toMatch(/cannot do the transcription job/);
+      // Anchored on the offending provider, not on the whole capture block.
+      expect(
+        result.error.issues.some((i) => i.path.join('.') === 'capture.jobs.transcription.provider'),
+      ).toBe(true);
+    }
+  });
+
+  it('refuses a provider that is not one of the two the config can name', () => {
+    // A webhook, an OpenAI-compatible gateway and Azure all need more than a
+    // provider id and an env var name, which is why the admin console — where
+    // those fields exist — is the place to configure them.
+    const result = configSchema.safeParse({
+      ...validOnshapeConfig,
+      capture: {
+        ...anthropicCapture,
+        jobs: { cards: { provider: 'webhook', model: 'x', apiKeyEnv: 'SOME_KEY' } },
+      },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(JSON.stringify(result.error.issues)).toMatch(/capture","jobs","cards","provider/);
+    }
+  });
+
+  it('refuses an override with no model, because the job would ask for nothing', () => {
+    const result = configSchema.safeParse({
+      ...validOnshapeConfig,
+      capture: {
+        ...anthropicCapture,
+        jobs: { transcription: { provider: 'openai', model: '', apiKeyEnv: 'OPENAI_API_KEY' } },
+      },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(JSON.stringify(result.error.issues)).toMatch(/capture\.jobs\.model is required/);
+    }
+  });
+
+  it('holds an override key to the same env-var rules as every other credential', () => {
+    // The VITE_ rule in particular: an override's apiKeyEnv names the variable
+    // holding a cloud credential, and a VITE_ spelling would inline it into the
+    // bundle every visitor downloads.
+    const leaky = configSchema.safeParse({
+      ...validOnshapeConfig,
+      capture: {
+        ...anthropicCapture,
+        jobs: { transcription: { ...openAiTranscription, apiKeyEnv: 'VITE_OPENAI_API_KEY' } },
+      },
+    });
+    expect(leaky.success).toBe(false);
+    if (!leaky.success) expect(JSON.stringify(leaky.error.issues)).toMatch(/VITE_/);
+
+    const lowercase = configSchema.safeParse({
+      ...validOnshapeConfig,
+      capture: {
+        ...anthropicCapture,
+        jobs: { transcription: { ...openAiTranscription, apiKeyEnv: 'openai_api_key' } },
+      },
+    });
+    expect(lowercase.success).toBe(false);
+    if (!lowercase.success) {
+      expect(JSON.stringify(lowercase.error.issues)).toMatch(/UPPER_SNAKE_CASE/);
+    }
+  });
+
+  it('strips jobs from a capture provider that has no per-job choice to make', () => {
+    // mock, local and ollamaDirect describe a stack whose jobs all go to the same
+    // place. A hand-edited `jobs` on one of them is dropped by the parse rather
+    // than silently honoured — the same reading the identity block's 'none'
+    // variant gives a provider sub-block.
+    const parsed = configSchema.parse({
+      ...validOnshapeConfig,
+      capture: { provider: 'mock', jobs: { transcription: openAiTranscription } },
+    });
+    expect(parsed.capture).toEqual({ provider: 'mock' });
+  });
+});

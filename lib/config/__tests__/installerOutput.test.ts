@@ -507,3 +507,78 @@ describe.skipIf(!HAS_BASH)('install.sh — identity rendering', () => {
     }
   });
 });
+
+// ─── COMPOSE_FILE and the demo override ─────────────────────────────────────
+//
+// docker-compose.demo.yml is not an installer answer. It is a file on the `demo`
+// branch — with .env.demo.example — that sizes the stack for an 8 GB box and puts
+// capture-service behind a profile the demo does not activate, and the only thing
+// telling compose to read it is the COMPOSE_FILE line in .env. The installer
+// REPLACES .env on a re-run (after backing the old one up), so a line built from
+// the answers alone would drop the demo's ceilings and its profile gate silently:
+// the stack still comes up, it is just no longer the demo.
+
+describe.skipIf(!HAS_BASH)('install.sh — COMPOSE_FILE', () => {
+  /**
+   * render_env's output when ${TARGET_DIR}/.env holds `existingEnv` — or does not
+   * exist at all, when it is null, which is a fresh install.
+   *
+   * A real directory rather than a stubbed path, because the behaviour under test
+   * IS a read of the .env being replaced: the installer has to find a file where
+   * it looks for one.
+   */
+  function renderWithEnv(existingEnv: string | null, answers: Record<string, string> = {}): string {
+    // Forward slashes: render() passes the path through a bash assignment, where a
+    // Windows backslash path is not the path node wrote.
+    const dir = mkdtempSync(join(tmpdir(), 'vp-install-compose-')).split('\\').join('/');
+    try {
+      if (existingEnv !== null) writeFileSync(join(dir, '.env'), existingEnv, 'utf8');
+      return render({ TARGET_DIR: dir, ...answers }).env;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  function composeFile(existingEnv: string | null, answers: Record<string, string> = {}): string {
+    return envValue(renderWithEnv(existingEnv, answers), 'COMPOSE_FILE') ?? 'MISSING';
+  }
+
+  it('writes the base file alone on a fresh install', () => {
+    expect(composeFile(null)).toBe('docker-compose.yml');
+  });
+
+  it('still adds the gpu override the operator asked for', () => {
+    expect(composeFile(null, { A_GPU: 'yes' })).toBe('docker-compose.yml:docker-compose.gpu.yml');
+  });
+
+  it('keeps the demo override named by the .env it is replacing', () => {
+    expect(
+      composeFile('COMPOSE_FILE=docker-compose.yml:docker-compose.demo.yml\nCOMPOSE_PROFILES=turn\n'),
+    ).toBe('docker-compose.yml:docker-compose.demo.yml');
+  });
+
+  it('appends the demo override last, so it still overrides the gpu file too', () => {
+    expect(
+      composeFile('COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml:docker-compose.demo.yml', {
+        A_GPU: 'yes',
+      }),
+    ).toBe('docker-compose.yml:docker-compose.gpu.yml:docker-compose.demo.yml');
+  });
+
+  it('leaves an install that never mentioned the demo override alone', () => {
+    expect(composeFile('COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml\n', { A_GPU: 'yes' }))
+      .toBe('docker-compose.yml:docker-compose.gpu.yml');
+    expect(composeFile('COMPOSE_FILE=docker-compose.yml\n')).toBe('docker-compose.yml');
+    // An unrelated variable in the old .env is not a reason to add it either.
+    expect(composeFile('PUBLIC_URL=https://demo.example.com\n')).toBe('docker-compose.yml');
+  });
+
+  it('does not let the demo override change COMPOSE_PROFILES', () => {
+    // The profiles stay derived from the answers: `turn` because the bundled
+    // coturn is the default answer, and NOT capture-local — which is the whole
+    // point of the override on a box with no GPU.
+    expect(
+      profiles(renderWithEnv('COMPOSE_FILE=docker-compose.yml:docker-compose.demo.yml\n')),
+    ).toEqual(['turn']);
+  });
+});

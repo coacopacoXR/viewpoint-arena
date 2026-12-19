@@ -405,6 +405,162 @@ describe('router — resolution order', () => {
   });
 });
 
+// ─── per-job overrides: capture.jobs ────────────────────────────────────────
+//
+// The hosted demo's config is the reason this rung exists. Anthropic answers the
+// cards and the minutes; Anthropic has no audio API; and the demo starts no
+// capture-service, so the `builtin` transcription an anthropic-only config falls
+// back to is a container that is not running. `capture.jobs.transcription` says
+// OpenAI, and the router has to read an override as a COMPLETE answer — its own
+// provider, model and key variable — without disturbing the two jobs it does not
+// name or the admin-console setting that still outranks it.
+
+describe('router — capture.jobs overrides', () => {
+  const originalEnv = process.env;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  /** A second marker key, so a test can tell the two credentials apart. */
+  const OPENAI_KEY = 'sk-FAKE-OPENAI-KEY-DO-NOT-LEAK-31c9';
+
+  /** The demo's capture block: Anthropic for text, OpenAI for the audio. */
+  const DEMO_CAPTURE: ViewpointConfig['capture'] = {
+    provider: 'anthropic',
+    model: 'claude-sonnet-5-5',
+    apiKeyEnv: 'ANTHROPIC_API_KEY',
+    jobs: {
+      transcription: {
+        provider: 'openai',
+        model: 'gpt-4o-mini-transcribe',
+        apiKeyEnv: 'OPENAI_API_KEY',
+      },
+    },
+  };
+
+  beforeEach(() => {
+    vi.resetModules();
+    process.env = { ...originalEnv };
+    vi.mocked(loadConfig).mockReset();
+    vi.mocked(readSetting).mockReset();
+    vi.mocked(openSettingSecret).mockReset();
+    vi.mocked(readSetting).mockResolvedValue(null);
+    vi.mocked(openSettingSecret).mockResolvedValue(null);
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = originalEnv;
+  });
+
+  async function router() {
+    return import('../router.ts');
+  }
+
+  it('resolves the overridden job from capture.jobs and the others from the capture block', async () => {
+    vi.mocked(loadConfig).mockResolvedValue(configWith(DEMO_CAPTURE));
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY;
+    process.env.OPENAI_API_KEY = OPENAI_KEY;
+
+    const { resolveJob } = await router();
+
+    const transcription = await resolveJob('transcription');
+    expect(transcription.provider).toBe('openai');
+    expect(transcription.source).toBe('config');
+    expect(transcription.model).toBe('gpt-4o-mini-transcribe');
+    expect(transcription.fields).toEqual({ model: 'gpt-4o-mini-transcribe' });
+    // The override carries its OWN credential. Inheriting the block's Anthropic
+    // key would be a 401 from OpenAI that no browser could explain.
+    expect(transcription.secret).toBe(OPENAI_KEY);
+
+    for (const job of ['cards', 'summary'] as const) {
+      const fromBlock = await resolveJob(job);
+      expect(fromBlock.provider).toBe('anthropic');
+      expect(fromBlock.source).toBe('config');
+      expect(fromBlock.model).toBe('claude-sonnet-5-5');
+      expect(fromBlock.secret).toBe(FAKE_KEY);
+    }
+  });
+
+  it('resolves an override on an openai block too, so the two jobs may swap vendors', async () => {
+    // The mirror image of the demo: OpenAI for the audio and the minutes,
+    // Anthropic for the cards. Nothing about the rung is anthropic-specific.
+    vi.mocked(loadConfig).mockResolvedValue(
+      configWith({
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        apiKeyEnv: 'OPENAI_API_KEY',
+        jobs: {
+          cards: {
+            provider: 'anthropic',
+            model: 'claude-sonnet-5-5',
+            apiKeyEnv: 'ANTHROPIC_API_KEY',
+          },
+        },
+      }),
+    );
+    process.env.OPENAI_API_KEY = OPENAI_KEY;
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY;
+
+    const { resolveJob } = await router();
+    expect((await resolveJob('cards')).provider).toBe('anthropic');
+    expect((await resolveJob('cards')).secret).toBe(FAKE_KEY);
+    expect((await resolveJob('summary')).provider).toBe('openai');
+    expect((await resolveJob('transcription')).provider).toBe('openai');
+  });
+
+  it('still lets a stored admin-console setting beat capture.jobs', async () => {
+    // Keyed by the setting name, because the row is about transcription only: a
+    // blanket mockResolvedValue would also answer for ai.cards and the second
+    // assertion below would be testing the mock rather than the order.
+    vi.mocked(readSetting).mockImplementation(async (key: string) =>
+      key === 'ai.transcription'
+        ? {
+            key,
+            value: { provider: 'builtin', fields: {} },
+            secret: { set: false, last4: '', unreadable: false },
+            updatedAt: '',
+            updatedBy: 'admin-1',
+          }
+        : null,
+    );
+    // A config that would resolve to openai if the row were not there.
+    vi.mocked(loadConfig).mockResolvedValue(configWith(DEMO_CAPTURE));
+    process.env.OPENAI_API_KEY = OPENAI_KEY;
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY;
+
+    const { resolveJob } = await router();
+    const job = await resolveJob('transcription');
+    expect(job.provider).toBe('builtin');
+    expect(job.source).toBe('settings');
+    // The other jobs are untouched by a row about transcription.
+    expect((await resolveJob('cards')).provider).toBe('anthropic');
+  });
+
+  it('logs a missing override key by NAME, resolves with no secret, and leaks no value', async () => {
+    vi.mocked(loadConfig).mockResolvedValue(configWith(DEMO_CAPTURE));
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY;
+    delete process.env.OPENAI_API_KEY;
+
+    const { resolveJob, describeResolution } = await router();
+    const job = await resolveJob('transcription');
+
+    // It still RESOLVES, with no credential: describeResolution is what reports
+    // the missing key to the admin screen, and a job that refused to resolve
+    // would read as "the override was ignored" rather than "a variable is unset".
+    expect(job.provider).toBe('openai');
+    expect(job.secret).toBeNull();
+    expect(describeResolution(job).missingSecret).toBe(true);
+
+    const logged = errorSpy.mock.calls.flat().join(' ');
+    // The NAME, and the config path that names it, so an operator can tell this
+    // from the block's own missing key.
+    expect(logged).toContain('capture.jobs.transcription.apiKeyEnv names OPENAI_API_KEY');
+    expect(logged).toContain('the transcription job cannot use openai from the config');
+    // Never a value — including the block's key, which IS set.
+    expect(logged).not.toContain(FAKE_KEY);
+  });
+});
+
 describe('router — what each provider is sent', () => {
   const originalEnv = process.env;
 

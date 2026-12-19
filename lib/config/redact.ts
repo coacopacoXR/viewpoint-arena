@@ -4,6 +4,16 @@ export interface PublicConfig {
   /** The absolute origin browsers use to reach this deployment, or absent. */
   publicUrl?: string;
   plm: { provider: string; baseUrl?: string };
+  /**
+   * The provider this deployment's capture block names, plus the model name and
+   * base URL where the browser has a use for them.
+   *
+   * `capture.jobs` — the per-job provider overrides the schema allows on the two
+   * cloud variants — is deliberately NOT here. Which vendor answers a job is the
+   * server's decision (lib/ai/router.ts resolves it per request), and an
+   * override's `apiKeyEnv` is an env var NAME, exactly like every other *Env
+   * field this redactor exists to keep out of a bundle.
+   */
   capture: { provider: string; model?: string; baseUrl?: string };
   turn: { provider: string };
   db: { provider: string };

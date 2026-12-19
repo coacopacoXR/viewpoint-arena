@@ -110,7 +110,13 @@ const OPENAI_AUDIO_MODELS = [
   'whisper-1',
 ] as const;
 
+// Newest-first, which is the order the admin form's datalist shows. The newest
+// entry is deliberately NOT the `defaultModel` below: a default is what a
+// deployment that never touched the model field asks for, so moving it is a
+// behaviour change for every existing install and belongs to the operator, not
+// to a model release.
 const ANTHROPIC_MODELS = [
+  'claude-sonnet-5-5',
   'claude-sonnet-4-5',
   'claude-opus-4-1',
   'claude-haiku-4-5',

@@ -1783,6 +1783,17 @@ SECRETS
   # and `ps` did not list them (found while writing the install guide).
   local compose_file='docker-compose.yml' profiles=()
   [[ "$A_GPU" == 'yes' ]] && compose_file+=':docker-compose.gpu.yml'
+  # docker-compose.demo.yml is not something the installer asks about: it is a
+  # file on the `demo` branch (with .env.demo.example) that sizes the stack for
+  # an 8 GB box and puts capture-service behind a profile the demo does not
+  # activate. A re-run on the demo server replaces .env, and a COMPOSE_FILE built
+  # from the answers alone would drop it — silently, because compose then just
+  # runs the base file and the demo comes up without its ceilings. So: when the
+  # .env being replaced already lists it, keep it. A fresh install has no .env to
+  # read and gets exactly the line it always got.
+  if [[ "$(load_existing_env_var COMPOSE_FILE)" == *'docker-compose.demo.yml'* ]]; then
+    compose_file+=':docker-compose.demo.yml'
+  fi
   [[ "$A_CAPTURE" == 'local' || "$A_CAPTURE" == 'ollamaDirect' ]] && profiles+=(capture-local)
   [[ "$A_TURN" == 'bundled' ]] && profiles+=(turn)
   [[ "$A_N8N" == 'yes' ]] && profiles+=(n8n)

@@ -12,8 +12,12 @@
 // provider for THAT JOB in this order:
 //
 //   1. a row in app_settings written from the admin console's AI section;
-//   2. the deployment's `capture` block in viewpoint.config.ts;
-//   3. `builtin` — the Whisper and Qwen this stack ships with.
+//   2. `capture.jobs[job]` in viewpoint.config.ts — a per-job override of the
+//      block below, for a deployment whose provider cannot do every job. The
+//      hosted demo is exactly that: Anthropic for the cards and the minutes,
+//      OpenAI for the audio, because Anthropic has no audio API;
+//   3. the deployment's `capture` block in viewpoint.config.ts;
+//   4. `builtin` — the Whisper and Qwen this stack ships with.
 //
 // and calls it. The browser keeps POSTing the same URLs it always did and never
 // learns which provider answered: there is no provider name in a request, no key
@@ -362,6 +366,9 @@ function builtinResolution(job: AiJob, source: AiSettingSource): ResolvedJob {
 /**
  * Resolve the provider for one job.
  *
+ * Walks the module header's four rungs: an admin-console setting, then
+ * `capture.jobs[job]`, then the `capture` block, then `builtin`.
+ *
  * Never throws. A settings store that is down, a config that will not load and a
  * stored row an older version wrote all resolve to the next source down, ending
  * at `builtin`. That is the guarantee a deployment which has never opened the AI
@@ -425,16 +432,30 @@ export async function resolveJob(
     console.error(`[ai-router] the stored setting for ${key} could not be used; falling back`);
   }
 
-  // 2. What the deployment's config says.
+  // 2 and 3. What the deployment's config says: `capture.jobs[job]` when it
+  // names this job, otherwise the `capture` block's own provider.
   const fromConfig = await configResolution(job, env);
   if (fromConfig !== null) return fromConfig;
 
-  // 3. The stack's own models.
+  // 4. The stack's own models.
   return builtinResolution(job, 'default');
 }
 
 /**
  * The config's `capture` block read as a per-job provider.
+ *
+ * TWO rungs of the config live here, and the order is the one resolveJob's
+ * comment gives: `capture.jobs[job]` first — a per-job override that names its
+ * own provider, model and key variable — and then the block's own provider for
+ * every job the override does not name. That is what lets one file say
+ * "Anthropic for the cards and the minutes, OpenAI for the audio" instead of
+ * leaving transcription to whatever an administrator typed into the console
+ * after the last fresh database, which is the only alternative on a deployment
+ * that runs no local AI at all (docs/plan/hosted-demo-plan.md).
+ *
+ * An override's provider is checked against the job by the SCHEMA
+ * (lib/config/schema.ts refuses `jobs.transcription.provider: 'anthropic'`), so
+ * this function only has to check the block's own provider.
  *
  * `mock` deliberately maps to nothing and falls through to `builtin`: it says
  * "this deployment runs no real capture", which is a statement about the
@@ -457,6 +478,36 @@ async function configResolution(
   if (capture.provider === 'local') return builtinResolution(job, 'config');
 
   if (capture.provider === 'openai' || capture.provider === 'anthropic') {
+    // The per-job override, when there is one for THIS job. It is a complete
+    // answer — provider, model and the variable holding the key — so nothing
+    // below it is consulted: an override that named 'openai' for transcription
+    // on an anthropic deployment must not inherit the block's anthropic key.
+    const override = capture.jobs?.[job];
+    if (override !== undefined) {
+      const overridden: AiJobSetting = {
+        provider: override.provider,
+        fields: { model: override.model },
+      };
+      const overrideSecret = env[override.apiKeyEnv] ?? null;
+      if (overrideSecret === null || overrideSecret.trim() === '') {
+        // Same rule as the block below, and the reason the message names the
+        // config path: an operator has to be able to tell this missing variable
+        // from the block's own. The NAME is logged and the value never is.
+        console.error(
+          `[ai-router] capture.jobs.${job}.apiKeyEnv names ${override.apiKeyEnv}, which is not set; ` +
+            `the ${job} job cannot use ${override.provider} from the config`,
+        );
+      }
+      return {
+        job,
+        provider: override.provider,
+        source: 'config',
+        fields: overridden.fields,
+        secret: overrideSecret,
+        model: override.model || modelForJob(job, overridden),
+      };
+    }
+
     // A provider that cannot do THIS job falls through to the built-in stack
     // rather than resolving and then refusing at call time: `capture.provider:
     // 'anthropic'` says nothing about transcription, because Anthropic has no

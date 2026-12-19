@@ -62,7 +62,10 @@ const SKIP_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', 'coverage',
   '.vercel', '.partykit', 'test-results', 'playwright-report', '.qwen-tasks',
 ]);
-const ENV_FILES = ['.env', '.env.local', '.env.production', '.env.example'];
+// .env.demo.example is the hosted demo's template. Unlike the git-ignored names
+// above it is TRACKED, so it really is present in CI and scanning it is not
+// vacuous — the demo is the deployment that puts a cloud AI key in section 4.
+const ENV_FILES = ['.env', '.env.local', '.env.production', '.env.example', '.env.demo.example'];
 
 const VITE_NAME_RE = /VITE_[A-Z0-9_]+/g;
 

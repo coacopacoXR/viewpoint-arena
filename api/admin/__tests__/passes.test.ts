@@ -281,6 +281,30 @@ describe('/api/admin/passes', () => {
       expect(JSON.stringify(res.body)).not.toContain('password_hash');
     });
 
+    it('carries the deployment’s defaults, so the form does not have to guess them', async () => {
+      stubDatabase([passRow('pass-1')]);
+
+      // With neither variable set (beforeEach deletes both) the answer is the
+      // built-in pair. The screen pre-fills its two number fields from THIS, so a
+      // deployment that sets them shows the number the server would apply — one
+      // bundle is served to every install and cannot hold the difference.
+      expect(((await call(adminReq())).body as { defaults: unknown }).defaults).toEqual({
+        days: 7,
+        aiMinutes: 120,
+      });
+    });
+
+    it('carries the defaults the deployment actually set', async () => {
+      stubDatabase([passRow('pass-1')]);
+      process.env.DEMO_PASS_DEFAULT_DAYS = '3';
+      process.env.DEMO_PASS_DEFAULT_AI_MINUTES = '45';
+
+      expect(((await call(adminReq())).body as { defaults: unknown }).defaults).toEqual({
+        days: 3,
+        aiMinutes: 45,
+      });
+    });
+
     it('says the store is unavailable rather than showing an empty list', async () => {
       stubDatabase([passRow('pass-1')], { status: 503 });
 

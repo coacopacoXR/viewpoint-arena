@@ -15,12 +15,17 @@
 //   * FAILURE CUTOFF. After 3 consecutive transcription failures, one line
 //     "(live transcript unavailable: <reason>)" is shown and sending stops
 //     until the next recording. The final batch capture must work regardless.
+//   * A SPENT DEMO PASS. `pass_quota_exceeded` is not one of those failures and
+//     does not get three attempts: the server will answer 429 to every chunk this
+//     meeting sends from now on, so the first refusal is the last one worth
+//     making. See QUOTA_LINE.
 
 import { useCallback, useRef } from 'react';
 import type { LocalCaptureProvider } from './connectors/capture/local';
 import type { ChatMessage } from '../types';
 import { useStore } from '../store';
 import { broadcastTranscriptLine } from './usePartyPresence';
+import { isPassQuotaError, PASS_QUOTA_MESSAGE } from './access/demoPassMessages';
 
 /**
  * Whisper hallucinations for silent or near-silent audio. Case-insensitive,
@@ -52,6 +57,19 @@ const MAX_PENDING = 3;
  * marked unavailable and no more chunks are sent until the next recording.
  */
 const MAX_CONSECUTIVE_FAILURES = 3;
+
+/**
+ * What the panel says when the demo pass behind this meeting has spent its AI
+ * minutes, in the parenthesised form every other system line here uses.
+ *
+ * The visitor's sentence, not the connector's: LocalCaptureError's message for the
+ * same code is written for whoever operates the deployment, and names the endpoint
+ * and the HTTP status. It is also not run through the 80-character clip the generic
+ * cutoff line below uses — that clip exists to keep a long upstream diagnostic out
+ * of a 320px panel, and cutting a sentence written for the reader in half would
+ * leave them with the half that does not say what to do.
+ */
+const QUOTA_LINE = `(${PASS_QUOTA_MESSAGE})`;
 
 export interface UseLiveTranscriptOptions {
   /** The provider used to call transcribeChunk. Stable reference. */
@@ -152,6 +170,25 @@ export function useLiveTranscript({
 
         addLine(trimmed, item.offsetMs);
       } catch (err) {
+        // A spent demo pass is not a transient failure and gets none of the three
+        // attempts below: api/capture/_request.ts will answer 429 to every chunk
+        // this meeting sends from now on, so the first refusal is the last one
+        // worth making — and each one is a round trip the pass is not charged for
+        // but the visitor waits for.
+        //
+        // Shown once per SESSION rather than once per participant: addLine
+        // broadcasts, and every participant's own mic slicer is sending chunks to
+        // the same pass, so without this check a four-person demo would put four
+        // identical sentences in everybody's transcript. Reading the store is what
+        // makes it room-wide — lines other participants broadcast land in the same
+        // chatHistory this checks.
+        if (isPassQuotaError(err)) {
+          const said = useStore.getState().chatHistory.some((m) => m.text === QUOTA_LINE);
+          if (!said) addLine(QUOTA_LINE);
+          stoppedRef.current = true;
+          break;
+        }
+
         consecutiveFailuresRef.current += 1;
         if (consecutiveFailuresRef.current >= MAX_CONSECUTIVE_FAILURES) {
           const reason = err instanceof Error ? err.message : 'transcription error';

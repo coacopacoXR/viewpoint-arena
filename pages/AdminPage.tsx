@@ -13,6 +13,7 @@
 //   - AI — which provider does transcription, cards and summary
 //   - Labels — label field settings
 //   - Access — read-only explanation + "Lock this browser"
+//   - Demo passes — only when the deployment is in ACCESS_MODE=passes
 //   - Activity — audit log
 //
 // Rooms and Models are not built yet (batch BE). The sidebar leaves space for
@@ -24,6 +25,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAdminGate } from '../lib/access/useAdminGate.ts';
+import { useAccessGate } from '../lib/access/useAccessGate.ts';
 import { useLabelFieldsStore } from '../lib/labelFieldsStore';
 import {
   deleteCuration,
@@ -33,10 +35,19 @@ import { listAuditEvents, type AuditEvent, type AuditListResult } from '../lib/a
 import AdminUnlockPage from './AdminUnlockPage.tsx';
 import LabelFieldsSettings from '../components/UI/LabelFieldsSettings';
 import AiSettingsSection from '../components/UI/AiSettingsSection';
+import DemoPassesSection from '../components/UI/DemoPassesSection';
 import { useConnectorConfig } from '../lib/config/ConfigContext';
 import { supabase } from '../lib/supabase';
 
-type Section = 'people' | 'reviews' | 'models' | 'ai' | 'labels' | 'access' | 'activity';
+type Section =
+  | 'people'
+  | 'reviews'
+  | 'models'
+  | 'ai'
+  | 'labels'
+  | 'access'
+  | 'passes'
+  | 'activity';
 
 // ─── Gate logic ──────────────────────────────────────────────────────────────
 
@@ -236,6 +247,14 @@ const NotConfigured: React.FC = () => (
 
 const AdminContent: React.FC<{ mode: 'none' | 'accounts' | 'sso' }> = ({ mode }) => {
   const { lock } = useAdminGate();
+  // The front door's own answer about which ACCESS_MODE this deployment is in,
+  // read from the snapshot the gate already fetched — /api/access says
+  // `mode: 'passes'` in that mode and nothing in any other. Not from the config
+  // context, which describes connectors and identity but not the access mode, and
+  // not from a build-time variable: one bundle is served to every install, so the
+  // bundle cannot know which one it landed on.
+  const { mode: accessMode } = useAccessGate();
+  const passesMode = accessMode === 'passes';
   const [section, setSection] = useState<Section>(mode !== 'none' ? 'people' : 'reviews');
   const [labelSettingsOpen, setLabelSettingsOpen] = useState(false);
   const labelFields = useLabelFieldsStore((s) => s.fields);
@@ -253,6 +272,10 @@ const AdminContent: React.FC<{ mode: 'none' | 'accounts' | 'sso' }> = ({ mode })
     { id: 'ai', label: 'AI' },
     { id: 'labels', label: 'Labels' },
     { id: 'access', label: 'Access' },
+    // Beside Access because it is the same subject, and absent otherwise: on a
+    // password-mode install a pass is not the front door, and a section full of
+    // passwords that admit nobody is a section an operator will misuse.
+    ...(passesMode ? [{ id: 'passes' as Section, label: 'Demo passes' }] : []),
     { id: 'activity', label: 'Activity' },
   ];
 
@@ -318,6 +341,9 @@ const AdminContent: React.FC<{ mode: 'none' | 'accounts' | 'sso' }> = ({ mode })
             <LabelFieldsSection onOpen={() => setLabelSettingsOpen(true)} />
           )}
           {section === 'access' && <AccessSection mode={mode} onLock={handleLock} />}
+          {section === 'passes' && passesMode && (
+            <DemoPassesSection request={mode === 'none' ? undefined : adminFetch} />
+          )}
           {section === 'activity' && <ActivitySection />}
         </main>
       </div>

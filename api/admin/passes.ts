@@ -88,6 +88,22 @@ function envCount(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * What a pass costs when an admin does not say — the same two environment reads
+ * POST has always used, now also answered by GET.
+ *
+ * GET carries them so the "New pass" form can be pre-filled with THIS deployment's
+ * defaults instead of a copy of them hardcoded in the bundle. One build is served to
+ * every install, and .env.demo.example sets both, so a form that guessed would show
+ * a different number from the one the server would have applied to the same submit.
+ */
+function defaults(): { days: number; aiMinutes: number } {
+  return {
+    days: envCount('DEMO_PASS_DEFAULT_DAYS', DEFAULT_DAYS),
+    aiMinutes: envCount('DEMO_PASS_DEFAULT_AI_MINUTES', DEFAULT_AI_MINUTES),
+  };
+}
+
 /** One row of the admin list. Everything here is already the admin's own input. */
 function passView(pass: DemoPass): Record<string, unknown> {
   const now = Date.now();
@@ -127,7 +143,7 @@ export async function handler(req: VercelRequest, res: VercelResponse) {
       res.status(503).json({ error: 'passes_unavailable' });
       return;
     }
-    res.status(200).json({ passes: passes.map(passView) });
+    res.status(200).json({ passes: passes.map(passView), defaults: defaults() });
     return;
   }
 

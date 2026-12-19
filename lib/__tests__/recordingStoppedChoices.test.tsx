@@ -23,6 +23,7 @@ import { render, cleanup, act } from '@testing-library/react';
 import type { ChatMessage } from '../../types';
 import type { RecordingStopped, SummaryOutcome } from '../RecordingContext';
 import { setCapturePausedBy } from '../capture/captureGate';
+import { PASS_QUOTA_MESSAGE } from '../access/demoPassMessages';
 
 const START = 1_700_000_000_000;
 
@@ -189,6 +190,22 @@ const LIVE_LINES: ChatMessage[] = [
   },
 ];
 
+/**
+ * What lib/connectors/capture/local.ts throws when the demo pass behind the meeting
+ * has spent its AI minutes: a real Error whose message is written for an operator,
+ * with the upstream's code beside it. `isPassQuotaError` reads the code, so a plain
+ * Error carrying one is exactly what the provider produces.
+ */
+function quotaError(): Error {
+  const err = new Error(
+    'capture/local: /api/capture/local returned 429 (pass_quota_exceeded): this demo’s ' +
+      'AI budget is used up. Ask whoever arranged the demo for a fresh pass.',
+  ) as Error & { code: string; status: number };
+  err.code = 'pass_quota_exceeded';
+  err.status = 429;
+  return err;
+}
+
 describe('a stopped recording', () => {
   beforeEach(() => {
     localStorage.setItem('vp_user', JSON.stringify({ name: 'Olga Owner', color: '#10b981' }));
@@ -284,6 +301,44 @@ describe('a stopped recording', () => {
     });
     expect(fakes.captureRecording).not.toHaveBeenCalled();
     expect(ctx?.outcome).toEqual({ message: PRIVACY_BLOCK_REASON });
+  });
+
+  it('answers a spent demo pass in the visitor’s words, not the connector’s', async () => {
+    // The connector's own message for this code is written for whoever operates the
+    // deployment: it names the endpoint and the HTTP status. The person reading the
+    // outcome row is the person who was invited to the demo, and can do nothing with
+    // any of that — so RecordingContext swaps it for the one sentence that says what
+    // still works and who to ask.
+    fakes.captureRecording.mockRejectedValue(quotaError());
+    mount();
+    await act(async () => {
+      await ctx?.stop();
+    });
+
+    await act(async () => {
+      await ctx?.generateCards();
+    });
+
+    expect(fakes.captureRecording).toHaveBeenCalledTimes(1);
+    expect(ctx?.outcome).toEqual({ message: PASS_QUOTA_MESSAGE });
+  });
+
+  it('leaves every other capture failure exactly as the connector described it', async () => {
+    // The swap is for one code. Anything else is a real diagnostic that an operator
+    // will read out of this row, and rewriting those would lose the only detail
+    // anyone gets about a failure this file did not anticipate.
+    const other = new Error('capture/local: /api/capture/local returned 502 (upstream_error)');
+    fakes.captureRecording.mockRejectedValue(other);
+    mount();
+    await act(async () => {
+      await ctx?.stop();
+    });
+
+    await act(async () => {
+      await ctx?.generateCards();
+    });
+
+    expect(ctx?.outcome).toEqual({ message: other.message });
   });
 
   it('still offers Retry after a refused extraction, and the audio is still there', async () => {

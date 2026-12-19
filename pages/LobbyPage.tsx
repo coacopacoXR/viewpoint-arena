@@ -46,6 +46,7 @@ import LobbyTopBar from '../components/lobby/LobbyTopBar';
 import LobbyActions from '../components/lobby/LobbyActions';
 import ReviewCard from '../components/lobby/ReviewCard';
 import ReviewPreview from '../components/lobby/ReviewPreview';
+import DemoPassNotice from '../components/lobby/DemoPassNotice';
 import { parseJoinTarget } from '../lib/lobby/joinTarget';
 import {
   filterReviews,
@@ -432,6 +433,12 @@ const LobbyPage: React.FC = () => {
             You are here as a guest, so the only design review you can open is the one you were invited to.
           </p>
         )}
+
+        {/* The demo visitor's notice. It answers null on any deployment that is not
+            in ACCESS_MODE=passes, so this is unconditional for the same reason
+            RecordingControls' stopped panel is: the component owns the decision
+            about whether it applies, and the page does not need a second copy of it. */}
+        <DemoPassNotice />
 
         <div className="grid gap-[18px] mt-[18px] items-start grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px]">
           {/* The grid */}

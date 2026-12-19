@@ -1,6 +1,7 @@
 // Tests for the access gate: the useAccessGate hook and the AccessGate wrapper.
 //
-// The hook fetches GET /api/access and exposes { required, unlocked, loading }.
+// The hook fetches GET /api/access and exposes { required, unlocked, loading },
+// plus — since ACCESS_MODE=passes — the mode itself and the visitor's own pass.
 // The wrapper renders children when unlocked and the fallback when not.
 // When the endpoint is unreachable or returns HTML (SPA fallback), the hook
 // resolves to { required: false, unlocked: true } — fail-open.
@@ -10,6 +11,7 @@ import { renderHook, act, render, screen, cleanup } from '@testing-library/react
 import React from 'react';
 import { useAccessGate, resetAccessGateForTests } from '../useAccessGate.ts';
 import { AccessGate } from '../AccessGate.tsx';
+import { PASS_INVALID_MESSAGE } from '../demoPassMessages.ts';
 
 function mockFetchJson(body: unknown, status = 200) {
   return vi.fn(async () =>
@@ -135,6 +137,156 @@ describe('useAccessGate', () => {
       err = await result.current.submit('wrong');
     });
     expect(err).toBe('Wrong password.');
+  });
+});
+
+// ─── ACCESS_MODE=passes ─────────────────────────────────────────────────────
+//
+// api/access.ts answers `mode: 'passes'` plus the visitor's own pass in that mode,
+// and neither field in any other. Three things read the snapshot: the gate screen's
+// copy, the admin console's Demo passes section, and the lobby's demo notice — so
+// the mode and the pass have to be on it, and a refused password has to produce ONE
+// sentence whatever the server called the reason.
+
+const PASSES_GET = {
+  required: true,
+  unlocked: false,
+  mode: 'passes',
+};
+
+const PASSES_UNLOCKED = {
+  required: true,
+  unlocked: true,
+  mode: 'passes',
+  label: 'Acme, 12 Jan',
+  expiresAt: '2027-01-12T10:00:00.000Z',
+  aiMinutesLeft: 105,
+};
+
+describe('useAccessGate in passes mode', () => {
+  beforeEach(() => {
+    resetAccessGateForTests();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports the mode and the pass the server described', async () => {
+    vi.stubGlobal('fetch', mockFetchJson(PASSES_UNLOCKED));
+    const { result } = renderHook(() => useAccessGate());
+
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.mode).toBe('passes');
+    expect(result.current.pass).toEqual({
+      label: 'Acme, 12 Jan',
+      expiresAt: '2027-01-12T10:00:00.000Z',
+      aiMinutesLeft: 105,
+    });
+  });
+
+  it('is password mode, with no pass, on a deployment that does not say', async () => {
+    vi.stubGlobal('fetch', mockFetchJson({ required: true, unlocked: false }));
+    const { result } = renderHook(() => useAccessGate());
+
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.mode).toBe('password');
+    expect(result.current.pass).toBeNull();
+  });
+
+  it('has no pass when the answer is passes mode but carries no usable expiry', async () => {
+    // The date is the reason the notice exists, so a half-parsed pass would be a
+    // banner with nothing in it. Absent is the honest answer.
+    vi.stubGlobal('fetch', mockFetchJson(PASSES_GET));
+    const { result } = renderHook(() => useAccessGate());
+
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.mode).toBe('passes');
+    expect(result.current.pass).toBeNull();
+  });
+
+  it.each(['wrong_password', 'pass_expired'])(
+    'answers one message for a 401 carrying %s',
+    async (code) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, opts?: RequestInit) =>
+          opts?.method === 'POST'
+            ? new Response(JSON.stringify({ error: code }), {
+                status: 401,
+                headers: { 'Content-Type': 'application/json' },
+              })
+            : new Response(JSON.stringify(PASSES_GET), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+        ),
+      );
+
+      const { result } = renderHook(() => useAccessGate());
+      await vi.waitFor(() => expect(result.current.loading).toBe(false));
+
+      let err: string | null = null;
+      await act(async () => {
+        err = await result.current.submit('k7pn-2m4q-xj9v');
+      });
+      expect(err).toBe(PASS_INVALID_MESSAGE);
+      expect(result.current.unlocked).toBe(false);
+    },
+  );
+
+  it('keeps the pass from the answer that unlocked it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, opts?: RequestInit) =>
+        opts?.method === 'POST'
+          ? new Response(JSON.stringify(PASSES_UNLOCKED), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          : new Response(JSON.stringify(PASSES_GET), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+      ),
+    );
+
+    const { result } = renderHook(() => useAccessGate());
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.pass).toBeNull();
+
+    let err: string | null = null;
+    await act(async () => {
+      err = await result.current.submit('k7pn-2m4q-xj9v');
+    });
+    expect(err).toBeNull();
+    expect(result.current.unlocked).toBe(true);
+    // No second request: the lobby notice reads the expiry from this snapshot.
+    expect(result.current.pass?.expiresAt).toBe('2027-01-12T10:00:00.000Z');
+  });
+
+  it('does not lose the mode when a password-mode answer carries no pass fields', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, opts?: RequestInit) =>
+        opts?.method === 'POST'
+          ? new Response(JSON.stringify({ unlocked: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          : new Response(JSON.stringify(PASSES_GET), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+      ),
+    );
+
+    const { result } = renderHook(() => useAccessGate());
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.submit('k7pn-2m4q-xj9v');
+    });
+    expect(result.current.mode).toBe('passes');
   });
 });
 

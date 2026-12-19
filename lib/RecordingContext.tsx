@@ -56,6 +56,7 @@ import {
   transcriptToText,
 } from './capture/transcriptText';
 import { attendeeNames } from './identity';
+import { isPassQuotaError, PASS_QUOTA_MESSAGE } from './access/demoPassMessages';
 import type { ChatMessage } from '../types';
 import type { GroundedCaptureContext } from './connectors/capture/types';
 
@@ -413,8 +414,18 @@ export const RecordingProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setOutcome({ added: cards.length });
     } catch (err) {
+      // A demo pass out of AI minutes gets the visitor's sentence rather than the
+      // connector's. LocalCaptureError's message for the same code is written for
+      // whoever operates the deployment — it names the endpoint and the HTTP status
+      // — and the person reading this row is the person who was invited to the demo
+      // and can do nothing with any of it. Same code, one room, one voice: this is
+      // the same string the live transcript panel shows (lib/useLiveTranscript.ts).
       setOutcome({
-        message: err instanceof Error ? err.message : 'The summary request failed.',
+        message: isPassQuotaError(err)
+          ? PASS_QUOTA_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : 'The summary request failed.',
       });
     } finally {
       setSummarising(false);

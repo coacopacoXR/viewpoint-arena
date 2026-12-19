@@ -48,6 +48,7 @@ vi.mock('../../lib/auditRepo', () => ({
 
 import AdminPage from '../AdminPage';
 import { resetAdminGateForTests } from '../../lib/access/useAdminGate';
+import { resetAccessGateForTests } from '../../lib/access/useAccessGate';
 
 function renderAdmin() {
   return render(
@@ -119,11 +120,17 @@ const ADMIN_MODELS_WITH_LOOSE_FILE = {
 /**
  * Route fetch calls based on URL. The admin gate, the reviews endpoint, and
  * the models endpoint all ride on the same global fetch in jsdom.
+ *
+ * `accessResponse` defaults to `{}` — which is what the catch-all at the bottom
+ * already answered for a URL it did not know, and what any deployment that is not
+ * in ACCESS_MODE=passes looks like to the sidebar's Demo passes entry.
  */
 function routeFetch(overrides: {
   reviewsResponse?: unknown;
   modelsResponse?: unknown;
   gateUnlocked?: boolean;
+  accessResponse?: unknown;
+  passesResponse?: unknown;
 } = {}) {
   const gateUnlocked = overrides.gateUnlocked ?? true;
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -139,6 +146,20 @@ function routeFetch(overrides: {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    if (url.includes('/api/access')) {
+      return new Response(JSON.stringify(overrides.accessResponse ?? {}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/admin/passes')) {
+      return new Response(
+        JSON.stringify(
+          overrides.passesResponse ?? { passes: [], defaults: { days: 7, aiMinutes: 120 } },
+        ),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
     }
     if (url.includes('/api/admin/reviews')) {
       return new Response(JSON.stringify(overrides.reviewsResponse ?? ADMIN_REVIEWS_RESPONSE), {
@@ -165,6 +186,9 @@ function routeFetch(overrides: {
 describe('AdminPage', () => {
   beforeEach(() => {
     resetAdminGateForTests();
+    // The front door's snapshot is module-level too, and the sidebar reads it to
+    // decide whether "Demo passes" is a section at all.
+    resetAccessGateForTests();
     vi.clearAllMocks();
     // eq chains for curationsRepo (setCurationListed).
     mockUpdate.mockReturnValue({ eq: mockUpdateEq });
@@ -213,6 +237,70 @@ describe('AdminPage', () => {
     expect(screen.getByText('Models')).toBeTruthy();
     expect(screen.getByText('Labels')).toBeTruthy();
     expect(screen.getByText('Access')).toBeTruthy();
+  });
+
+  it('offers no Demo passes section on a deployment whose front door is a shared password', async () => {
+    vi.stubGlobal('fetch', routeFetch());
+
+    renderAdmin();
+
+    await vi.waitFor(() => {
+      expect(screen.getByText('Design reviews')).toBeTruthy();
+    });
+    // The sidebar is complete apart from it: a pass is not this deployment's front
+    // door, and a section full of passwords that admit nobody is one an operator
+    // would misuse.
+    expect(screen.getByText('Access')).toBeTruthy();
+    expect(screen.queryByText('Demo passes')).toBeNull();
+  });
+
+  it('offers the Demo passes section, and its table, when the front door is in passes mode', async () => {
+    vi.stubGlobal(
+      'fetch',
+      routeFetch({
+        accessResponse: {
+          required: true,
+          unlocked: true,
+          mode: 'passes',
+          label: 'Acme, 12 Jan',
+          expiresAt: '2027-01-12T10:00:00.000Z',
+          aiMinutesLeft: 105,
+        },
+        passesResponse: {
+          passes: [
+            {
+              id: 'pass-1',
+              label: 'Acme, 12 Jan',
+              createdAt: '2026-12-01T10:00:00.000Z',
+              expiresAt: '2027-01-12T10:00:00.000Z',
+              revokedAt: null,
+              lastUsedAt: null,
+              aiSecondsCap: 2700,
+              aiSecondsUsed: 900,
+              aiMinutesLeft: 30,
+              active: true,
+            },
+          ],
+          // The form takes its two numbers from the deployment, not from a copy of
+          // them in the bundle.
+          defaults: { days: 3, aiMinutes: 45 },
+        },
+      }),
+    );
+
+    renderAdmin();
+
+    await vi.waitFor(() => {
+      expect(screen.getByText('Demo passes')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('Demo passes'));
+
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('passes-table')).toBeTruthy();
+    });
+    expect(screen.getByTestId('pass-status-pass-1').textContent).toBe('active');
+    expect(screen.getByTestId('pass-days')).toHaveValue(3);
+    expect(screen.getByTestId('pass-ai-minutes')).toHaveValue(45);
   });
 
   it('renders the reviews section with data from the admin endpoint', async () => {

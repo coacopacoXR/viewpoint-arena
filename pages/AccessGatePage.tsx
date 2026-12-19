@@ -7,15 +7,25 @@
 // This is a shared password, not per-person access control. Anyone with the
 // password gets in; the app cannot tell one person from another. That is the
 // design decision in docs/plan/11-accounts-and-admin.md §M.
+//
+// ACCESS_MODE=passes is the exception to that paragraph, and the only thing this
+// file does about it is ask differently: in passes mode the password belongs to
+// one person, expires, and can be revoked, so the copy says where it came from
+// instead of describing a deployment-wide secret. Both the mode and the single
+// message a refused password gets come from useAccessGate — see
+// lib/access/demoPassMessages.ts for why the four ways a pass can fail are not
+// told apart here.
 
 import React, { useState } from 'react';
 import { useAccessGate } from '../lib/access/useAccessGate.ts';
+import { PASS_GATE_PROMPT } from '../lib/access/demoPassMessages.ts';
 
 const AccessGatePage: React.FC = () => {
-  const { submit } = useAccessGate();
+  const { submit, mode } = useAccessGate();
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const passes = mode === 'passes';
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -48,8 +58,10 @@ const AccessGatePage: React.FC = () => {
 
         <div>
           <h1 className="text-white text-2xl font-bold">Password required</h1>
-          <p className="text-gray-500 text-sm mt-2">
-            This deployment is password protected. Enter the password to continue.
+          <p className="text-gray-500 text-sm mt-2" data-testid="gate-prompt">
+            {passes
+              ? PASS_GATE_PROMPT
+              : 'This deployment is password protected. Enter the password to continue.'}
           </p>
         </div>
 

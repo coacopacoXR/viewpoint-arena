@@ -19,6 +19,7 @@
 // page renders a short explanation instead of the management sections.
 
 import { useCallback, useSyncExternalStore } from 'react';
+import { refreshAccessGate } from './useAccessGate.ts';
 
 interface AdminState {
   required: boolean;
@@ -91,6 +92,8 @@ export function useAdminGate() {
       if (res.status === 401) return 'Wrong passphrase.';
       if (!res.ok) return 'Something went wrong. Try again.';
       setState({ ...state, unlocked: true, loading: false, error: null });
+      // In passes mode the admin cookie also opens the rest of the site.
+      void refreshAccessGate();
       return null;
     } catch {
       return 'Could not reach the server.';

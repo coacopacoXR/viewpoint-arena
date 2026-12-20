@@ -490,3 +490,21 @@ describe('AccessGate', () => {
     });
   });
 });
+
+describe('AccessGate on the admin route in passes mode', () => {
+  it('shows the admin page instead of the visitor screen', async () => {
+    resetAccessGateForTests();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ required: true, unlocked: false, mode: 'passes' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )));
+    render(
+      <AccessGate adminRoute fallback={<div data-testid="gate-admin">GATE</div>}>
+        <div data-testid="admin-page">ADMIN</div>
+      </AccessGate>,
+    );
+    expect(await screen.findByTestId('admin-page')).toBeTruthy();
+    expect(screen.queryByTestId('gate-admin')).toBeNull();
+    vi.unstubAllGlobals();
+  });
+});

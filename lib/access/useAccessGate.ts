@@ -234,6 +234,11 @@ export function clearAccessError(): void {
   setState({ ...state, error: null });
 }
 
+/** Ask the server again, e.g. after the admin unlocks (their cookie is access too). */
+export function refreshAccessGate(): Promise<void> {
+  return refresh();
+}
+
 export function useAccessGate() {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 

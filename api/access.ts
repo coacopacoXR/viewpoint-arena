@@ -144,7 +144,7 @@ async function passesAccess(req: VercelRequest, res: VercelResponse): Promise<vo
     const pass = passOf(grant);
     res.status(200).json({
       required: true,
-      unlocked: pass !== null,
+      unlocked: grant !== null,
       mode: 'passes',
       ...(pass === null ? {} : passView(pass)),
     });

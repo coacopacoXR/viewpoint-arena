@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, useLocation } from 'react-router-dom';
 import LobbyPage from './pages/LobbyPage';
 import RoomPage from './pages/RoomPage';
 import TrackerPage from './pages/TrackerPage';
@@ -21,9 +21,10 @@ import { IdentityGate } from './components/auth/IdentityGate';
 // untouched — and never calls Supabase — when identity.mode is 'none', which is
 // the default, so a plain install is exactly what it was before identity.
 const App: React.FC = () => {
+  const { pathname } = useLocation();
   return (
     <ConfigProvider>
-      <AccessGate fallback={<AccessGatePage />}>
+      <AccessGate fallback={<AccessGatePage />} adminRoute={pathname === '/admin' || pathname.startsWith('/admin/')}>
         <IdentityGate>
           <Routes>
             <Route path="/" element={<LobbyPage />} />

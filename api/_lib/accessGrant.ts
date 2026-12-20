@@ -31,6 +31,7 @@ import {
   passCookieSecret,
   requestIsUnlocked,
   PASS_COOKIE_NAME,
+  verifyToken,
 } from './accessControl.ts';
 import { getActivePass, type DemoPass } from './demoPasses.ts';
 
@@ -45,7 +46,12 @@ import { getActivePass, type DemoPass } from './demoPasses.ts';
  */
 export type AccessGrant =
   | { mode: 'password' }
-  | { mode: 'passes'; pass: DemoPass };
+  | { mode: 'passes'; pass: DemoPass }
+  // The operator, unlocked at /admin with the admin passphrase. In passes mode
+  // the operator holds no pass of their own (they are the one who hands passes
+  // out), so their admin cookie is what lets them host a demo room. No pass means
+  // no AI budget to charge: passOf returns null for this grant.
+  | { mode: 'admin' };
 
 export interface AccessRequest {
   cookies?: Record<string, string>;
@@ -77,9 +83,21 @@ export async function resolveAccess(req: AccessRequest): Promise<AccessGrant | n
  */
 async function resolvePassAccess(req: AccessRequest): Promise<AccessGrant | null> {
   const cookie = parsePassCookie(req.cookies?.[PASS_COOKIE_NAME], passCookieSecret());
-  if (cookie === null) return null;
-  const pass = await getActivePass(cookie.passId);
-  return pass === null ? null : { mode: 'passes', pass };
+  if (cookie !== null) {
+    const pass = await getActivePass(cookie.passId);
+    if (pass !== null) return { mode: 'passes', pass };
+  }
+  return hasAdminCookie(req) ? { mode: 'admin' } : null;
+}
+
+// Same cookie and label as requirePassphraseAdmin in adminAuth.ts.
+const ADMIN_COOKIE = 'vp_admin';
+const ADMIN_LABEL = 'vp_admin';
+
+function hasAdminCookie(req: AccessRequest): boolean {
+  const hash = process.env.ADMIN_PASSPHRASE_HASH ?? '';
+  const cookie = req.cookies?.[ADMIN_COOKIE];
+  return hash !== '' && !!cookie && verifyToken(cookie, hash, ADMIN_LABEL);
 }
 
 /** The pass this request is admitted under, or null when there is not one. */

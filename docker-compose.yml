@@ -186,11 +186,32 @@ services:
       # there is no prefix to mount it under.
       - '${WSS_PORT:-8443}:8443'
     volumes:
-      - ./deploy/nginx/proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      # A TEMPLATE, not a finished conf.d file: proxy.conf carries one placeholder
+      # (ACCESS_MODE, read by the /_passes_check demo-pass gate) and the stock
+      # nginx entrypoint renders it into /etc/nginx/conf.d/default.conf at
+      # CONTAINER START — the same mechanism deploy/nginx/app.conf uses. The
+      # filter is what keeps nginx's own $host / $scheme / $proxy_* variables out
+      # of envsubst's way; it matches variable NAMES, so only ACCESS_* is looked at.
+      - ./deploy/nginx/proxy.conf:/etc/nginx/templates/default.conf.template:ro
       # install.sh generates a self-signed pair here for the hostname you gave
       # it. Replace these two files with a real certificate and nothing else
       # changes. Git-ignored: a private key must never be committed.
       - ./deploy/certs:/etc/nginx/certs:ro
+    environment:
+      # Whether the demo-pass gate in proxy.conf asks the api before letting a
+      # request through /rest/v1/, /realtime/v1/, /api/reviews/ or the 8443 room
+      # socket. This is the SAME variable the api reads from .env, not a second
+      # one an operator has to keep in step with it: nginx needs to know the mode
+      # because a request that never reaches the api — a PostgREST query, a room
+      # socket — can only be refused here.
+      #
+      # Defaulted to `password`, which is what the gate treats as "not passes":
+      # an install that has never heard of ACCESS_MODE renders a config that
+      # behaves exactly as it did before the gate existed. Deliberately NOT given
+      # an env_file: this container needs one non-secret value, and ACCESS_*
+      # includes the password hash.
+      ACCESS_MODE: ${ACCESS_MODE:-password}
+      NGINX_ENVSUBST_FILTER: '^ACCESS_'
     networks:
       - edge
     depends_on:

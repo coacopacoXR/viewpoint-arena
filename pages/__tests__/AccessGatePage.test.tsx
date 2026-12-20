@@ -1,4 +1,4 @@
-// Tests for the front door in ACCESS_MODE=passes (task 10d).
+// Tests for the front door in ACCESS_MODE=passes (tasks 10d and 10e).
 //
 // The page is deliberately thin: it renders one of two prompts and prints whatever
 // sentence useAccessGate().submit hands back. So what is pinned here is the two
@@ -13,9 +13,14 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, renderHook, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, renderHook, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import AccessGatePage from '../AccessGatePage';
-import { resetAccessGateForTests, useAccessGate } from '../../lib/access/useAccessGate.ts';
+import { AccessGate } from '../../lib/access/AccessGate.tsx';
+import {
+  noteAccessRefused,
+  resetAccessGateForTests,
+  useAccessGate,
+} from '../../lib/access/useAccessGate.ts';
 import {
   PASS_GATE_PROMPT,
   PASS_INVALID_MESSAGE,
@@ -166,5 +171,95 @@ describe('AccessGatePage in passes mode', () => {
     await waitFor(() => expect(result.current.pass?.expiresAt).toBe(expiresAt));
     expect(result.current.mode).toBe('passes');
     expect(result.current.unlocked).toBe(true);
+  });
+});
+
+// ─── A pass that dies mid-session (task 10e) ────────────────────────────────
+//
+// The proxy holds the room socket, PostgREST, Realtime and /api/reviews/ behind
+// auth_request in passes mode, so revoking a pass — or letting it lapse in the
+// middle of a meeting — starts refusing the requests a running room depends on.
+// What the visitor must see is THIS page again, already explaining itself: not a
+// room with no cards, no cursors and no idea why.
+//
+// Driven through the composition App.tsx actually uses (AccessGate deciding,
+// AccessGatePage explaining) and through the real noteAccessRefused, because the
+// thing under test is the handover between them.
+
+describe('AccessGatePage when a pass dies mid-session', () => {
+  beforeEach(() => {
+    resetAccessGateForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  /** What /api/access answers while the visitor is in a working meeting. */
+  const IN_A_MEETING = {
+    required: true,
+    unlocked: true,
+    mode: 'passes',
+    label: 'Acme, 12 Jan',
+    expiresAt: '2027-01-12T10:00:00.000Z',
+    aiMinutesLeft: 105,
+  };
+
+  /**
+   * Mount the app the way App.tsx does, get into a meeting, then revoke the pass.
+   *
+   * The refusal itself is not simulated — a real one arrives as a 401 from
+   * PostgREST (lib/supabase.ts) and as a room socket that closes
+   * (lib/usePartyPresence.ts), and both do exactly what this does next.
+   */
+  async function lockedOutMidSession(): Promise<void> {
+    stubGate(200, { unlocked: true }, IN_A_MEETING);
+    render(
+      <AccessGate fallback={<AccessGatePage />}>
+        <div data-testid="room">ROOM</div>
+      </AccessGate>,
+    );
+    await waitFor(() => expect(screen.getByTestId('room')).toBeTruthy());
+
+    // The front door now says this visitor is not admitted, which is what the gate
+    // re-reads when something it needed was refused.
+    stubGate(200, {}, PASSES_GET);
+    await act(async () => {
+      noteAccessRefused();
+    });
+    await waitFor(() => expect(screen.getByTestId('gate-prompt')).toBeTruthy());
+  }
+
+  it('puts the password screen back up instead of leaving a room that quietly stopped', async () => {
+    await lockedOutMidSession();
+
+    expect(screen.queryByTestId('room')).toBeNull();
+    // And it asks in the passes-mode wording, because the deployment is still in
+    // passes mode — the visitor needs a new password from a person, not a hint
+    // about a deployment secret they were never meant to know.
+    expect(screen.getByTestId('gate-prompt').textContent).toBe(PASS_GATE_PROMPT);
+  });
+
+  it('arrives with the reason already on screen, without the visitor submitting anything', async () => {
+    await lockedOutMidSession();
+
+    // They did nothing wrong. A bare "Password required" to somebody who was in a
+    // meeting ten seconds ago reads as a crash; this sentence says the pass may
+    // have expired and who to ask.
+    expect(screen.getByText(PASS_INVALID_MESSAGE)).toBeTruthy();
+  });
+
+  it('clears that message as soon as they type a new password', async () => {
+    await lockedOutMidSession();
+
+    fireEvent.change(screen.getByPlaceholderText('Enter password'), {
+      target: { value: 'k7pn' },
+    });
+
+    // Arguing with a sentence about the last password while typing the next one is
+    // what a form that only knows its own errors does.
+    expect(screen.queryByText(PASS_INVALID_MESSAGE)).toBeNull();
   });
 });

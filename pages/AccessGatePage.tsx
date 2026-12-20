@@ -15,17 +15,32 @@
 // message a refused password gets come from useAccessGate — see
 // lib/access/demoPassMessages.ts for why the four ways a pass can fail are not
 // told apart here.
+//
+// One more thing it does in that mode, and it is not a submit at all: a pass that
+// is revoked or lapses WHILE the visitor is in a meeting puts this page back on
+// screen with its message already filled in, because the room they were in just
+// stopped answering (noteAccessRefused in lib/access/useAccessGate.ts). A form
+// that says only "Password required" to somebody who was in a meeting ten seconds
+// ago reads as a crash.
 
 import React, { useState } from 'react';
 import { useAccessGate } from '../lib/access/useAccessGate.ts';
 import { PASS_GATE_PROMPT } from '../lib/access/demoPassMessages.ts';
 
 const AccessGatePage: React.FC = () => {
-  const { submit, mode } = useAccessGate();
+  const { submit, mode, error: lockout, dismissError } = useAccessGate();
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const passes = mode === 'passes';
+
+  // Two error lines, one at a time. The form's own is a password THIS form
+  // submitted and was refused for; the hook's arrived before the form existed —
+  // a pass revoked or lapsed mid-meeting, which is what put this page back on
+  // screen (noteAccessRefused in lib/access/useAccessGate.ts). The form's wins
+  // while it has something to say, and typing clears both, so a visitor entering a
+  // new password is never arguing with a sentence about the last one.
+  const shown = error || lockout || '';
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -73,7 +88,7 @@ const AccessGatePage: React.FC = () => {
             <input
               type="password"
               value={password}
-              onChange={(e) => { setPassword(e.target.value); setError(''); }}
+              onChange={(e) => { setPassword(e.target.value); setError(''); dismissError(); }}
               placeholder="Enter password"
               autoFocus
               disabled={submitting}
@@ -81,8 +96,8 @@ const AccessGatePage: React.FC = () => {
             />
           </div>
 
-          {error && (
-            <p className="text-red-400 text-xs font-mono">{error}</p>
+          {shown && (
+            <p className="text-red-400 text-xs font-mono">{shown}</p>
           )}
 
           <button

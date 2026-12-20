@@ -9,7 +9,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, render, screen, cleanup } from '@testing-library/react';
 import React from 'react';
-import { useAccessGate, resetAccessGateForTests } from '../useAccessGate.ts';
+import {
+  useAccessGate,
+  noteAccessRefused,
+  resetAccessGateForTests,
+} from '../useAccessGate.ts';
 import { AccessGate } from '../AccessGate.tsx';
 import { PASS_INVALID_MESSAGE } from '../demoPassMessages.ts';
 
@@ -287,6 +291,145 @@ describe('useAccessGate in passes mode', () => {
       await result.current.submit('k7pn-2m4q-xj9v');
     });
     expect(result.current.mode).toBe('passes');
+  });
+});
+
+// ─── A pass that dies mid-session ───────────────────────────────────────────
+//
+// The proxy holds /rest/v1/, /realtime/v1/, /api/reviews/ and the room socket
+// behind auth_request in passes mode (deploy/nginx/proxy.conf), so a revoked or
+// lapsed pass starts refusing requests while the visitor is in a meeting. Both
+// refusals call noteAccessRefused, which re-asks the front door and locks this
+// browser out ONLY if the server agrees — a 401 has other causes, and a dropped
+// socket has none that JavaScript can read (the WebSocket API hides the status of
+// a failed handshake).
+
+describe('noteAccessRefused', () => {
+  beforeEach(() => {
+    resetAccessGateForTests();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  /** The snapshot a working meeting is in: passes mode, admitted, pass in hand. */
+  async function unlockedInPassesMode(body: unknown = PASSES_UNLOCKED) {
+    vi.stubGlobal('fetch', mockFetchJson(body));
+    const { result } = renderHook(() => useAccessGate());
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.unlocked).toBe(true);
+    return result;
+  }
+
+  it('locks the visitor out and says why, when the front door agrees the pass is gone', async () => {
+    const result = await unlockedInPassesMode();
+
+    // The pass is revoked: the same GET now answers "required, not unlocked".
+    vi.stubGlobal('fetch', mockFetchJson(PASSES_GET));
+    await act(async () => {
+      noteAccessRefused();
+    });
+
+    await vi.waitFor(() => expect(result.current.unlocked).toBe(false));
+    expect(result.current.required).toBe(true);
+    expect(result.current.mode).toBe('passes');
+    // The message a refused pass always gets, and the reason the gate screen is
+    // not a bare "Password required" to somebody who was in a meeting ten seconds
+    // ago. The pass itself is dropped: the lobby notice would otherwise keep
+    // promising an expiry date that no longer admits anybody.
+    expect(result.current.error).toBe(PASS_INVALID_MESSAGE);
+    expect(result.current.pass).toBeNull();
+  });
+
+  it('renders the fallback, i.e. the password screen, once it has locked out', async () => {
+    vi.stubGlobal('fetch', mockFetchJson(PASSES_UNLOCKED));
+    render(
+      <AccessGate fallback={<div data-testid="gate-d">GATE</div>}>
+        <div data-testid="content-d">CONTENT</div>
+      </AccessGate>,
+    );
+    await vi.waitFor(() => expect(screen.getByTestId('content-d')).toBeTruthy());
+
+    vi.stubGlobal('fetch', mockFetchJson(PASSES_GET));
+    await act(async () => {
+      noteAccessRefused();
+    });
+
+    await vi.waitFor(() => expect(screen.getByTestId('gate-d')).toBeTruthy());
+    expect(screen.queryByTestId('content-d')).toBeNull();
+  });
+
+  it('does nothing in password mode, where a 401 has never meant the password stopped working', async () => {
+    const result = await unlockedInPassesMode({ required: true, unlocked: true });
+    expect(result.current.mode).toBe('password');
+
+    const fetchMock = mockFetchJson({ required: true, unlocked: false });
+    vi.stubGlobal('fetch', fetchMock);
+    await act(async () => {
+      noteAccessRefused();
+    });
+
+    // Not one request: a PostgREST 401 or a dropped room socket in an ordinary
+    // install is a database or a network problem, and throwing somebody who typed
+    // the shared password correctly back to the gate would be a regression in
+    // every deployment rather than just the demo.
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.unlocked).toBe(true);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('stays unlocked when the front door still admits this visitor', async () => {
+    const result = await unlockedInPassesMode();
+
+    vi.stubGlobal('fetch', mockFetchJson(PASSES_UNLOCKED));
+    await act(async () => {
+      noteAccessRefused();
+    });
+
+    expect(result.current.unlocked).toBe(true);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('stays unlocked when the front door cannot be reached', async () => {
+    const result = await unlockedInPassesMode();
+
+    vi.stubGlobal('fetch', mockFetchFail());
+    await act(async () => {
+      noteAccessRefused();
+    });
+
+    // An unreachable api is not a revoked pass. Locking would end a meeting over a
+    // blip; staying costs one more GET on the next refusal.
+    expect(result.current.unlocked).toBe(true);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('ignores an answer that is HTML rather than the gate', async () => {
+    const result = await unlockedInPassesMode();
+
+    vi.stubGlobal('fetch', mockFetchHtml());
+    await act(async () => {
+      noteAccessRefused();
+    });
+
+    expect(result.current.unlocked).toBe(true);
+  });
+
+  it('asks once for a burst of refusals', async () => {
+    const result = await unlockedInPassesMode();
+
+    const fetchMock = mockFetchJson(PASSES_UNLOCKED);
+    vi.stubGlobal('fetch', fetchMock);
+    await act(async () => {
+      // A revoked pass is refused by every call in flight at once: one socket and
+      // whatever the room's queries were doing. Forty refusals are one question.
+      for (let i = 0; i < 40; i += 1) noteAccessRefused();
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.current.unlocked).toBe(true);
   });
 });
 

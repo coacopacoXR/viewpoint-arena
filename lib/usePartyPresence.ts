@@ -36,6 +36,7 @@ import { setViewToolsSender } from './viewToolsSender';
 import { usePointingTimelineStore } from './pointingTimelineStore';
 import type { PointingSegment } from './pointingTimelineStore';
 import { supabase } from './supabase';
+import { noteAccessRefused } from './access/useAccessGate';
 import { getStoredIdentity } from './identity';
 import { recordingStateRef, type RecordingStatePayload } from './recordingState';
 import { setTranscriptKeep, type TranscriptKeepPayload } from './transcriptKeep';
@@ -623,6 +624,23 @@ export function usePartyPresence(roomId: string | undefined): UsePartyPresenceRe
     socket.addEventListener('open', knock);
     const knockTimer = setInterval(knock, 3000);
 
+    // A room socket that will not open, in ACCESS_MODE=passes.
+    //
+    // deploy/nginx/proxy.conf holds the 8443 server behind auth_request, so a pass
+    // revoked or lapsed mid-meeting is refused the handshake with a 401 — and the
+    // WebSocket API hides the HTTP status of a failed handshake, so all this socket
+    // can report is a close. PartySocket then reconnects on a backoff, which is
+    // exactly right for a dropped network and exactly wrong here: the visitor would
+    // sit in a room that can never open, with their own cursor and nobody else's,
+    // and nothing on screen to explain it.
+    //
+    // So the close is reported to the front-door gate, which asks /api/access — the
+    // one endpoint left open to somebody with no pass — and puts the password screen
+    // back up only if the server agrees. A network blip costs one small GET and
+    // changes nothing; a dead pass ends the meeting honestly.
+    const onSocketClosed = () => { noteAccessRefused(); };
+    socket.addEventListener('close', onSocketClosed);
+
     socket.addEventListener('message', (event: MessageEvent) => {
       let msg: RoomMessage;
       try {
@@ -958,6 +976,9 @@ export function usePartyPresence(roomId: string | undefined): UsePartyPresenceRe
       stopSceneSeedWatch();
       sceneSeedRef.current = { unseeded: false, attemptedKey: null, inFlight: false };
       socket.removeEventListener('open', knock);
+      // BEFORE close(): leaving a room is not a refusal, and the close this hook
+      // causes itself must not send the visitor back to the password screen.
+      socket.removeEventListener('close', onSocketClosed);
       knockRef.current = null;
       socket.close();
       socketRef.current = null;

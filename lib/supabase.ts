@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { noteAccessRefused } from './access/useAccessGate.ts';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
@@ -34,8 +35,49 @@ if (!supabaseConfigured) {
   );
 }
 
+// ── A demo pass that dies mid-meeting ──────────────────────────────────────
+//
+// In ACCESS_MODE=passes, deploy/nginx/proxy.conf holds /rest/v1/ behind
+// auth_request, so a revoked or lapsed pass turns every call below into a 401 at
+// the proxy and PostgREST never sees one of them. supabase-js hands that to the
+// caller as an ordinary `{ error }`, and every caller here already has a branch
+// for "the database is unavailable" — so without this the room would carry on with
+// no cards, no tracker and no saved review, and nothing on screen would say why.
+//
+// A 401 is therefore reported to the front-door gate, which asks /api/access and
+// puts the password screen back up when the server agrees this visitor is no
+// longer admitted. The gate decides, not this wrapper: a 401 has other causes (a
+// row-level rule nobody thought about, a cloud project whose key was rotated), and
+// the cost of asking is one small GET on the one endpoint that stays open by
+// design. Outside passes mode the gate ignores the report entirely.
+//
+// ONLY /rest/v1/, because supabase-js uses this same fetch for GoTrue: a 401 from
+// /auth/v1/token is a wrong password on the SIGN-IN screen, and reporting it would
+// tell somebody who has not got in yet that their demo pass expired.
+function isRestRequest(input: RequestInfo | URL): boolean {
+  const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  try {
+    return new URL(raw).pathname.startsWith('/rest/v1/');
+  } catch {
+    // Not something this can parse — a relative path with no base, which
+    // postgrest-js never builds because createClient is always handed an absolute
+    // project URL. "Not a REST call" is the safe answer in an unreachable branch:
+    // the other answer locks a visitor out over a string nobody could read.
+    return false;
+  }
+}
+
+/** Exported for tests: the fetch every supabase-js call in the browser goes through. */
+export const accessGuardedFetch: typeof fetch = async (input, init) => {
+  const res = await fetch(input, init);
+  if (res.status === 401 && isRestRequest(input)) noteAccessRefused();
+  return res;
+};
+
 export const supabase = supabaseConfigured
-  ? createClient(supabaseUrl as string, supabaseAnonKey as string)
+  ? createClient(supabaseUrl as string, supabaseAnonKey as string, {
+      global: { fetch: accessGuardedFetch },
+    })
   : createClient(UNCONFIGURED_URL, 'not-configured', {
       global: { fetch: notConfiguredFetch },
     });

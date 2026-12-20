@@ -26,6 +26,11 @@
 // lobby's demo notice) read one snapshot instead of asking the server three
 // times. `mode` defaults to 'password', which is what a deployment that has
 // never heard of ACCESS_MODE is.
+//
+// The same snapshot is what a pass that dies MID-SESSION writes to: see
+// noteAccessRefused below, which is what a refused room socket or REST call
+// invokes and which puts the gate screen back up when the server agrees the
+// visitor is no longer admitted.
 
 import { useCallback, useSyncExternalStore } from 'react';
 import { PASS_INVALID_MESSAGE } from './demoPassMessages.ts';
@@ -42,6 +47,13 @@ interface AccessState {
   required: boolean;
   unlocked: boolean;
   loading: boolean;
+  /**
+   * Why the gate screen is up when the gate itself put it there: a pass revoked or
+   * lapsed mid-session, reported by noteAccessRefused. Null otherwise — a password
+   * typed INTO the form and refused is answered by submit's return value, which the
+   * form owns, because that is a conversation with the form and not a state of the
+   * deployment.
+   */
   error: string | null;
   /** The front-door mode. 'password' is every deployment without ACCESS_MODE=passes. */
   mode: 'password' | 'passes';
@@ -61,6 +73,8 @@ const OPEN: AccessState = {
 let state: AccessState = { ...OPEN, loading: true };
 const listeners = new Set<() => void>();
 let started = false;
+/** Set while noteAccessRefused's re-ask is in flight. See that function. */
+let revalidating: Promise<void> | null = null;
 
 function setState(next: AccessState): void {
   state = next;
@@ -138,13 +152,93 @@ async function refresh(): Promise<void> {
 export function resetAccessGateForTests(): void {
   state = { ...OPEN, loading: true };
   started = false;
+  revalidating = null;
   listeners.clear();
+}
+
+// ─── Losing a pass mid-session ──────────────────────────────────────────────
+//
+// In passes mode the gate is not only at the front door. deploy/nginx/proxy.conf
+// holds /rest/v1/, /realtime/v1/, /api/reviews/ and the 8443 room socket behind
+// auth_request as well, so a pass revoked or lapsed WHILE a meeting is running
+// stops being honoured under the visitor's feet: PostgREST starts answering 401
+// and the room socket's handshake is refused. Left alone that is a meeting that
+// quietly goes empty — no cards, no tracker, no cursors but your own — with no
+// explanation on screen and a spinner where the room used to be.
+//
+// Both refusals therefore land here, and here they do ONE thing: ask the front
+// door again, and lock this browser out only if the server agrees. Two reasons
+// not to act on the 401 itself. A refusal has more than one cause — a row-level
+// rule, a stale anon key, a proxy in front of a proxy — and only the endpoint
+// that owns the gate can say which one this was. And the room socket cannot
+// report its 401 at all: the WebSocket API hides the HTTP status of a failed
+// handshake, so all lib/usePartyPresence.ts ever sees is a close.
+
+/**
+ * A request this browser needed was refused. Re-asks GET /api/access — the one
+ * endpoint the proxy deliberately leaves open to somebody with no pass — and puts
+ * the password screen back up, with the message a refused pass always gets, when
+ * the server says this visitor is no longer admitted.
+ *
+ * A NO-OP outside passes mode, and that is the point of the check rather than an
+ * optimisation: in password mode a 401 from PostgREST or a dropped room socket has
+ * never meant the shared password stopped working, and throwing somebody who typed
+ * it correctly back to the gate would be a regression in every install rather than
+ * just the demo.
+ */
+export function noteAccessRefused(): void {
+  if (state.mode !== 'passes') return;
+  // Already locked, or already asking. A room has one socket and dozens of REST
+  // calls in flight, and a revoked pass is refused by all of them at once — this
+  // is the guard that turns that into one GET instead of forty.
+  if (!state.unlocked || revalidating !== null) return;
+
+  revalidating = (async () => {
+    try {
+      const res = await fetch('/api/access');
+      const ct = res.headers.get('content-type') ?? '';
+      if (!res.ok || !ct.includes('application/json')) return;
+      const data = (await res.json()) as AccessResponse;
+      // Still admitted: the refusal was about something else, and the caller
+      // already has its own error to show. Not HTML either — an SPA fallback
+      // means there is no gate here to lose, which is the same fail-open the
+      // refresh above applies.
+      if (!data.required || data.unlocked) return;
+      setState({
+        ...state,
+        required: true,
+        unlocked: false,
+        loading: false,
+        // The gate screen shows this instead of an empty form: the visitor did
+        // nothing wrong, and "password required" alone reads as if they had.
+        error: PASS_INVALID_MESSAGE,
+        mode: modeOf(data, 'passes'),
+        pass: null,
+      });
+    } catch {
+      // An unreachable server is not a revoked pass. Staying unlocked costs a
+      // retry on the next refusal; locking would end a meeting over a blip.
+    } finally {
+      revalidating = null;
+    }
+  })();
+}
+
+/**
+ * Forget a lock-out message. The gate screen calls this when its input changes, so
+ * a visitor who is typing a new password is not arguing with a sentence about the
+ * last one — and submit calls it before it asks, for the same reason.
+ */
+export function clearAccessError(): void {
+  if (state.error === null) return;
+  setState({ ...state, error: null });
 }
 
 export function useAccessGate() {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const submit = useCallback(async (password: string): Promise<string | null> => {
+    clearAccessError();
     try {
       const res = await fetch('/api/access', {
         method: 'POST',
@@ -181,5 +275,7 @@ export function useAccessGate() {
     }
   }, []);
 
-  return { ...snapshot, submit };
+  // Stable by construction: clearAccessError is a module function, not a closure
+  // over anything this render owns.
+  return { ...snapshot, submit, dismissError: clearAccessError };
 }

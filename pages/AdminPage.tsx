@@ -285,12 +285,15 @@ const AdminContent: React.FC<{ mode: 'none' | 'accounts' | 'sso' }> = ({ mode })
 
   return (
     <div
-      className="min-h-screen bg-[#0A0A0A] text-white"
+      className="h-full bg-[#0A0A0A] text-white"
       style={{ fontFamily: 'Inter, system-ui, sans-serif' }}
     >
-      <div className="flex min-h-screen">
+      {/* Full height, and the content column scrolls itself: index.html fixes the
+          body and hides its overflow for the 3D room, so a section taller than the
+          window (AI settings) could not be scrolled to its end. */}
+      <div className="flex h-full">
         {/* Sidebar */}
-        <aside className="w-56 border-r border-white/10 flex flex-col">
+        <aside className="w-56 shrink-0 border-r border-white/10 flex flex-col">
           <div className="px-4 py-5 border-b border-white/10">
             <div className="flex items-center gap-2">
               <div className="w-7 h-7 bg-white rounded-lg flex items-center justify-center">
@@ -327,7 +330,8 @@ const AdminContent: React.FC<{ mode: 'none' | 'accounts' | 'sso' }> = ({ mode })
         </aside>
 
         {/* Content */}
-        <main className="flex-1 px-8 py-8 max-w-3xl">
+        <div className="flex-1 overflow-y-auto" data-testid="admin-scroll">
+        <main className="px-8 py-8 max-w-3xl">
           {section === 'people' && mode !== 'none' && <PeopleSection />}
           {section === 'reviews' && <ReviewsSection mode={mode} />}
           {section === 'models' && <ModelsSection mode={mode} />}
@@ -346,6 +350,7 @@ const AdminContent: React.FC<{ mode: 'none' | 'accounts' | 'sso' }> = ({ mode })
           )}
           {section === 'activity' && <ActivitySection />}
         </main>
+        </div>
       </div>
 
       {labelSettingsOpen && (

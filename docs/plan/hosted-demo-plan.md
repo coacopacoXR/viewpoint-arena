@@ -91,6 +91,22 @@ A demo pass replaces it on the demo branch:
 Open decisions:
 
 - [ ] What monthly spend limit to set on the AI keys.
-- [ ] Which domain the demo runs on.
+- [x] Which domain the demo runs on: viewpoint-arena.se.
 - [ ] Default expiry and AI usage cap for a demo pass.
 - [ ] When to start the media server phase, and whether to self-host it or use LiveKit Cloud.
+
+## Status on 20 Dec 2026
+
+Steps 1–4 are done. The demo is live at https://viewpoint-arena.se on a Hetzner server (8 GB), with Let's Encrypt HTTPS that renews itself. Demo passes work, and rooms and their data are locked without a pass. The admin passphrase opens /admin and also gives access to rooms. The demo stays on Hetzner and doesn't run on Paco's laptop: a laptop can sleep, update or go offline, and hosting at home would expose the home network. A hybrid setup, with the laptop as a private worker for AI and model conversion over Tailscale, is an option for later.
+
+## Next session
+
+1. **Internal test meeting (step 5).** 2–3 people, recording on, 5–10 minutes on the live site. Check the transcript, the cards, the minutes and the AI minutes deducted from the pass. Tune the extraction prompt if the cards are weak.
+2. **Spend limits.** Set a monthly cap on the OpenAI and Anthropic accounts.
+3. **Small fixes left from the passes work.** Hide the Retry button when a pass has run out of AI minutes; check that the lobby notice about the pass comes back for a new pass.
+4. **Merge `demo` back into `main`.** Demo passes, per-job AI settings and the fixes belong in the product too. After that, `demo` is `main` plus its hosting setup only.
+5. **GitHub setup for the students.** Branch protection on `main` and `demo`, a `next` label, and share the claude.ai docs (status, collaboration guide, plan) with them.
+6. **Early-users list.** Pick where it lives (a shared spreadsheet), then hand over the onboarding folder (`Downloads/Viewpoint Arena onboarding`).
+7. **First early-user demo (step 6)** once the test meeting has gone well.
+
+Updating the server: `ssh -i ~/.ssh/viewpoint_demo deploy@<server>`, then in `~/viewpoint-arena`: `git pull`, `docker compose build <changed services>`, `docker compose up -d`.
